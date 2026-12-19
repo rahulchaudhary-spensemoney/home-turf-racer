@@ -1,7 +1,17 @@
-// Open Street-Map 2.5D Renderer — Supports 1P Camera, True 2P Split-Screen,
-// Interactive Map/Obstacle Designer Zoom View & Live GPS Minimap Radar!
+// Real OpenStreetMap Slippy-Tile + 2.5D Street Racing Renderer
+// Supports:
+// 1. Live sub-pixel-aligned OpenStreetMap tiles (tile.openstreetmap.org)
+// 2. Real Overpass drivable street & polygon building highlights
+// 3. 1P Dynamic Camera, True 2P Side-by-Side Split-Screen, & Full Open-Map Track Designer!
 
 import { MAP_W, MAP_H, getCarSpec } from './maps.js';
+import {
+  OSM_ZOOM,
+  TILE_SIZE,
+  TILE_DISPLAY_SCALE,
+  WORLD_HALF,
+  osmTiles
+} from './osm.js';
 import { getRacerTargetPoint } from './physics.js';
 
 export function renderStreetRacer(ctx, canvasW, canvasH, state, editorState) {
@@ -10,7 +20,6 @@ export function renderStreetRacer(ctx, canvasW, canvasH, state, editorState) {
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   if (state.mode === 'editor') {
-    // Full-canvas Interactive Open-Map Designer View
     renderCameraView(ctx, 0, 0, canvasW, canvasH, state, {
       camX: editorState.camX,
       camY: editorState.camY,
@@ -19,14 +28,12 @@ export function renderStreetRacer(ctx, canvasW, canvasH, state, editorState) {
       isEditor: true,
       editorState
     });
-    drawMinimap(ctx, canvasW - 196, 74, 180, 128, state, editorState);
+    drawMinimap(ctx, canvasW - 196, 70, 180, 180, state, editorState);
   } else if (state.twoPlayer) {
-    // TRUE 2-PLAYER SIDE-BY-SIDE SPLIT SCREEN!
     const halfW = Math.floor(canvasW * 0.5);
     const p1 = state.racers[0];
     const p2 = state.racers[1];
-
-    const zoom = Math.max(0.58, Math.min(1.05, canvasH / 760));
+    const zoom = Math.max(0.62, Math.min(1.08, canvasH / 720));
 
     renderCameraView(ctx, 0, 0, halfW - 2, canvasH, state, {
       camX: p1.x,
@@ -43,38 +50,36 @@ export function renderStreetRacer(ctx, canvasW, canvasH, state, editorState) {
       isEditor: false
     });
 
-    // Center Split Divider Line
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(halfW - 3, 0, 6, canvasH);
     ctx.fillStyle = '#facc15';
     ctx.fillRect(halfW - 1, 0, 2, canvasH);
 
-    // Per-screen HUD overlays
     drawViewportHUD(ctx, 14, 62, halfW - 28, p1, state, 'P1');
     drawViewportHUD(ctx, halfW + 14, 62, halfW - 28, p2, state, 'P2');
-
-    // Shared Bottom-Center GPS Minimap
-    drawMinimap(ctx, halfW - 85, canvasH - 134, 170, 120, state, null);
+    drawMinimap(ctx, halfW - 80, canvasH - 178, 160, 160, state, null);
   } else {
-    // 1-PLAYER FULL-SCREEN DYNAMIC CAMERA
     const p1 = state.racers[0];
     const speed = Math.hypot(p1.vx, p1.vy);
-    const baseZoom = Math.max(0.68, Math.min(1.18, Math.min(canvasW / 1200, canvasH / 720)));
+    const baseZoom = Math.max(0.72, Math.min(1.2, Math.min(canvasW / 1180, canvasH / 700)));
     const dynamicZoom = baseZoom * (1 - Math.min(0.14, speed / 4200));
 
     renderCameraView(ctx, 0, 0, canvasW, canvasH, state, {
-      camX: p1.x + Math.cos(p1.angle) * 55,
-      camY: p1.y + Math.sin(p1.angle) * 55,
+      camX: p1.x + Math.cos(p1.angle) * 50,
+      camY: p1.y + Math.sin(p1.angle) * 50,
       zoom: dynamicZoom,
       focusCar: p1,
       isEditor: false
     });
 
     drawViewportHUD(ctx, 16, 64, 340, p1, state, 'P1');
-    drawMinimap(ctx, canvasW - 204, canvasH - 150, 188, 134, state, null);
+    drawMinimap(ctx, canvasW - 196, canvasH - 208, 180, 180, state, null);
   }
 
-  // Big 3-2-1-GO! Countdown Banner in Race Mode
+  // Official OpenStreetMap Attribution Pill (Required by OSM License!)
+  drawOsmAttribution(ctx, canvasW, canvasH, state.map);
+
+  // Race 3-2-1-GO! Countdown
   if (state.mode === 'race' && state.countdown > -0.55) {
     const num = Math.ceil(state.countdown);
     const label = num > 0 ? String(num) : 'GO!';
@@ -104,7 +109,6 @@ function renderCameraView(ctx, vx, vy, vw, vh, state, opts) {
   ctx.rect(vx, vy, vw, vh);
   ctx.clip();
 
-  // Fill land background
   ctx.fillStyle = theme.land;
   ctx.fillRect(vx, vy, vw, vh);
 
@@ -115,123 +119,100 @@ function renderCameraView(ctx, vx, vy, vw, vh, state, opts) {
   ctx.scale(opts.zoom, opts.zoom);
   ctx.translate(-opts.camX, -opts.camY);
 
-  // Outer Map Border Boundary
-  ctx.fillStyle = theme.block;
-  ctx.beginPath();
-  ctx.roundRect(40, 40, MAP_W - 80, MAP_H - 80, 36);
-  ctx.fill();
-  ctx.strokeStyle = '#64748b';
+  // 1. REAL OPENSTREETMAP SLIPPY RASTER TILES!
+  const anyTilesDrawn = drawVisibleOsmTiles(ctx, map, opts.camX, opts.camY, vw / opts.zoom, vh / opts.zoom);
+
+  // Playable Neighborhood Boundary Frame
+  ctx.strokeStyle = 'rgba(2, 132, 199, 0.7)';
   ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.roundRect(60, 60, MAP_W - 120, MAP_H - 120, 28);
   ctx.stroke();
 
-  // Subtle GPS Map Coordinate Grid lines
-  ctx.strokeStyle = 'rgba(100, 116, 139, 0.14)';
-  ctx.lineWidth = 2;
-  for (let gx = 200; gx < MAP_W; gx += 200) {
-    ctx.beginPath();
-    ctx.moveTo(gx, 40);
-    ctx.lineTo(gx, MAP_H - 40);
-    ctx.stroke();
-  }
-  for (let gy = 200; gy < MAP_H; gy += 200) {
-    ctx.beginPath();
-    ctx.moveTo(40, gy);
-    ctx.lineTo(MAP_W - 40, gy);
-    ctx.stroke();
-  }
-
-  // Parks & Green Plazas
-  for (const pk of map.parks) {
-    ctx.fillStyle = theme.park;
-    ctx.beginPath();
-    ctx.roundRect(pk.x, pk.y, pk.w, pk.h, 24);
-    ctx.fill();
-    // Little park trees
-    ctx.fillStyle = '#22c55e';
-    for (let tx = pk.x + 45; tx < pk.x + pk.w - 35; tx += 85) {
-      ctx.beginPath();
-      ctx.arc(tx, pk.y + 42, 16, 0, Math.PI * 2);
-      ctx.arc(tx + 25, pk.y + pk.h - 42, 18, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Rivers & Harbor Water
-  for (const wt of map.waters) {
-    ctx.fillStyle = theme.water;
-    ctx.fillRect(wt.x, wt.y, wt.w, wt.h);
-  }
-
-  // Roads: Layer 1 Curbs -> Layer 2 Asphalt -> Layer 3 Dashed Centerlines & Street Names
-  const allRoads = [...map.roads, ...(map.customRoads || [])];
+  // 2. Real Overpass Drivable Streets Overlay
+  // Semi-translucent when real OSM tiles are loaded underneath so real map names & details shine through!
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  for (const r of allRoads) {
-    ctx.strokeStyle = theme.curb;
-    ctx.lineWidth = (r.width || 108) + 14;
+  const osmRoadAlpha = anyTilesDrawn ? 0.36 : 0.92;
+  ctx.save();
+  ctx.globalAlpha = osmRoadAlpha;
+  for (const r of map.roads) {
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = r.width || 68;
     ctx.beginPath();
     ctx.moveTo(r.x1, r.y1);
     ctx.lineTo(r.x2, r.y2);
     ctx.stroke();
   }
+  ctx.restore();
 
-  for (const r of allRoads) {
-    ctx.strokeStyle = theme.road;
-    ctx.lineWidth = r.width || 108;
-    ctx.beginPath();
-    ctx.moveTo(r.x1, r.y1);
-    ctx.lineTo(r.x2, r.y2);
-    ctx.stroke();
-  }
-
-  ctx.setLineDash([18, 18]);
-  for (const r of allRoads) {
-    ctx.strokeStyle = theme.line;
-    ctx.lineWidth = 3.5;
+  // Dashed yellow racing centerline along drivable OSM streets
+  ctx.save();
+  ctx.globalAlpha = anyTilesDrawn ? 0.55 : 0.85;
+  ctx.setLineDash([16, 18]);
+  for (const r of map.roads) {
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(r.x1, r.y1);
     ctx.lineTo(r.x2, r.y2);
     ctx.stroke();
   }
   ctx.setLineDash([]);
+  ctx.restore();
 
-  // Street Labels along major roads
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.font = '800 13px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const r of map.roads) {
-    if (!r.name) continue;
-    const mx = (r.x1 + r.x2) * 0.5;
-    const my = (r.y1 + r.y2) * 0.5;
-    const ang = Math.atan2(r.y2 - r.y1, r.x2 - r.x1);
+  // 3. Player-Paved Custom Roads / Shortcuts (Solid Asphalt so custom shortcuts stand out clearly!)
+  for (const cr of map.customRoads || []) {
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = (cr.width || 76) + 10;
+    ctx.beginPath();
+    ctx.moveTo(cr.x1, cr.y1);
+    ctx.lineTo(cr.x2, cr.y2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = cr.width || 76;
+    ctx.beginPath();
+    ctx.moveTo(cr.x1, cr.y1);
+    ctx.lineTo(cr.x2, cr.y2);
+    ctx.stroke();
+
     ctx.save();
-    ctx.translate(mx, my);
-    ctx.rotate(ang);
-    ctx.fillText(r.name, 0, -((r.width || 108) * 0.34));
+    ctx.setLineDash([14, 14]);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cr.x1, cr.y1);
+    ctx.lineTo(cr.x2, cr.y2);
+    ctx.stroke();
     ctx.restore();
   }
 
-  // Tire Drift Skid Marks
+  // 4. Real OpenStreetMap Building Footprints (subtle 2.5D translucent roofs)
+  for (const b of map.buildings) {
+    drawOsmBuilding(ctx, b, anyTilesDrawn);
+  }
+
+  // 5. Tire Drift Skid Marks
   for (const sk of state.skids) {
     ctx.save();
-    ctx.globalAlpha = Math.min(0.38, sk.life * 0.15);
+    ctx.globalAlpha = Math.min(0.42, sk.life * 0.16);
     ctx.translate(sk.x, sk.y);
     ctx.rotate(sk.angle);
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(-6, -11, 12, 4);
-    ctx.fillRect(-6, 7, 12, 4);
+    ctx.fillRect(-5, -9, 10, 3.5);
+    ctx.fillRect(-5, 5.5, 10, 3.5);
     ctx.restore();
   }
 
-  // Editor Route Line connecting Home -> Checkpoints -> Finish!
+  // 6. Route Preview Ribbon in OpenStreetMap Designer Mode
   if (opts.isEditor) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
-    ctx.lineWidth = 6;
-    ctx.setLineDash([14, 10]);
-    ctx.lineDashOffset = -state.time * 50;
+    ctx.strokeStyle = 'rgba(2, 132, 199, 0.88)';
+    ctx.lineWidth = 7;
+    ctx.setLineDash([16, 10]);
+    ctx.lineDashOffset = -state.time * 55;
     ctx.beginPath();
     ctx.moveTo(map.home.x, map.home.y);
     for (const cp of map.checkpoints) ctx.lineTo(cp.x, cp.y);
@@ -240,45 +221,39 @@ function renderCameraView(ctx, vx, vy, vw, vh, state, opts) {
     ctx.restore();
   }
 
-  // Obstacles on the Street
+  // 7. Placed Racing Obstacles
   for (const ob of map.obstacles) {
     if (!ob.taken) drawObstacle(ctx, ob, state.time);
   }
 
-  // Checkpoints & Finish Arch
+  // 8. Checkpoints, Finish Arch & MY HOME GPS Pin
   map.checkpoints.forEach((cp, idx) => {
-    const isNextForFocus = opts.focusCar && !opts.focusCar.finished && opts.focusCar.nextCp === idx;
-    drawCheckpointRing(ctx, cp.x, cp.y, idx + 1, isNextForFocus, state.time);
+    const isNext = opts.focusCar && !opts.focusCar.finished && opts.focusCar.nextCp === idx;
+    drawCheckpointRing(ctx, cp.x, cp.y, idx + 1, isNext, state.time);
   });
 
-  const focusAimingFinish =
+  const aimingFinish =
     opts.focusCar && !opts.focusCar.finished && opts.focusCar.nextCp === map.checkpoints.length;
-  drawFinishArch(ctx, map.finish.x, map.finish.y, focusAimingFinish, state.time);
+  drawFinishArch(ctx, map.finish.x, map.finish.y, aimingFinish, state.time);
 
-  // MY HOME Pin & Starting Garage!
-  drawHomePin(ctx, map.home.x, map.home.y, map.cityName, state.time);
+  drawHomePin(ctx, map.home.x, map.home.y, state.time);
 
-  // 2.5D City Buildings
-  for (const b of map.buildings) {
-    drawBuilding25D(ctx, b, theme);
-  }
-
-  // Racers (sorted by z height so airborne jumpers soar cleanly above grounded cars!)
+  // 9. Cars (sorted by z jump height)
   const sortedCars = [...state.racers].sort((a, b) => a.z - b.z);
   for (const car of sortedCars) {
     drawCar25D(ctx, car, state.time);
   }
 
-  // GPS Directional Arrow Ring around Focus Car pointing to Next Target!
+  // 10. GPS Waypoint Compass Arrow around Focus Car
   if (opts.focusCar && !opts.focusCar.finished) {
     const target = getRacerTargetPoint(opts.focusCar, map);
     const ang = Math.atan2(target.y - opts.focusCar.y, target.x - opts.focusCar.x);
     ctx.save();
-    ctx.translate(opts.focusCar.x + Math.cos(ang) * 58, opts.focusCar.y + Math.sin(ang) * 58);
+    ctx.translate(opts.focusCar.x + Math.cos(ang) * 54, opts.focusCar.y + Math.sin(ang) * 54);
     ctx.rotate(ang);
-    ctx.fillStyle = opts.focusCar.nextCp === map.checkpoints.length ? '#4ade80' : '#38bdf8';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 3;
+    ctx.fillStyle = opts.focusCar.nextCp === map.checkpoints.length ? '#22c55e' : '#0284c7';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(13, 0);
     ctx.lineTo(-9, -10);
@@ -290,7 +265,7 @@ function renderCameraView(ctx, vx, vy, vw, vh, state, opts) {
     ctx.restore();
   }
 
-  // Particles
+  // 11. Sparks & Exhaust Particles
   for (const pt of state.particles) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, pt.life / (pt.maxLife || 0.4));
@@ -301,23 +276,22 @@ function renderCameraView(ctx, vx, vy, vw, vh, state, opts) {
     ctx.restore();
   }
 
-  // Live Road-Drawing or Tool Placement Ghost in Editor Mode
+  // 12. Editor Cursor & Custom Road Preview
   if (opts.isEditor && opts.editorState) {
     const ed = opts.editorState;
     if (ed.roadStart) {
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.8)';
-      ctx.lineWidth = 108;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = 76;
       ctx.beginPath();
       ctx.moveTo(ed.roadStart.x, ed.roadStart.y);
       ctx.lineTo(ed.cursorWorldX, ed.cursorWorldY);
       ctx.stroke();
     } else if (ed.cursorInside) {
       ctx.save();
-      ctx.globalAlpha = 0.65;
-      ctx.strokeStyle = '#fde047';
+      ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.arc(ed.cursorWorldX, ed.cursorWorldY, 34, 0, Math.PI * 2);
+      ctx.arc(ed.cursorWorldX, ed.cursorWorldY, 32, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -326,67 +300,108 @@ function renderCameraView(ctx, vx, vy, vw, vh, state, opts) {
   ctx.restore();
 }
 
-function drawBuilding25D(ctx, b, theme) {
-  const h3 = b.height3d || 20;
-  // Drop shadow
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-  ctx.beginPath();
-  ctx.roundRect(b.x + 10, b.y + 12, b.w, b.h, 14);
-  ctx.fill();
+function drawVisibleOsmTiles(ctx, map, camX, camY, viewWorldW, viewWorldH) {
+  if (!map.proj) return false;
 
-  // Extruded front wall
-  ctx.fillStyle = theme.wall;
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(b.x, b.y, b.w, b.h, 14);
-  ctx.fill();
-  ctx.stroke();
+  const tileWorldSpan = TILE_SIZE * TILE_DISPLAY_SCALE;
+  const minWorldX = camX - viewWorldW * 0.55;
+  const maxWorldX = camX + viewWorldW * 0.55;
+  const minWorldY = camY - viewWorldH * 0.55;
+  const maxWorldY = camY + viewWorldH * 0.55;
 
-  // Raised Roof Deck
-  ctx.fillStyle = b.roof;
-  ctx.beginPath();
-  ctx.roundRect(b.x, b.y - h3, b.w, b.h, 14);
-  ctx.fill();
-  ctx.stroke();
+  const minGx = map.proj.centerGx + (minWorldX - WORLD_HALF) / TILE_DISPLAY_SCALE;
+  const maxGx = map.proj.centerGx + (maxWorldX - WORLD_HALF) / TILE_DISPLAY_SCALE;
+  const minGy = map.proj.centerGy + (minWorldY - WORLD_HALF) / TILE_DISPLAY_SCALE;
+  const maxGy = map.proj.centerGy + (maxWorldY - WORLD_HALF) / TILE_DISPLAY_SCALE;
 
-  // Roof inner trim
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(b.x + 10, b.y - h3 + 10, Math.max(10, b.w - 20), Math.max(10, b.h - 20), 8);
-  ctx.stroke();
+  const tx0 = Math.floor(minGx / TILE_SIZE);
+  const tx1 = Math.floor(maxGx / TILE_SIZE);
+  const ty0 = Math.floor(minGy / TILE_SIZE);
+  const ty1 = Math.floor(maxGy / TILE_SIZE);
+
+  // Guard max tiles drawn per frame when zoomed way out
+  if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 81) return false;
+
+  let drawnCount = 0;
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const wx = WORLD_HALF + (tx * TILE_SIZE - map.proj.centerGx) * TILE_DISPLAY_SCALE;
+      const wy = WORLD_HALF + (ty * TILE_SIZE - map.proj.centerGy) * TILE_DISPLAY_SCALE;
+      const entry = osmTiles.getTile(OSM_ZOOM, tx, ty);
+
+      if (entry && entry.loaded && typeof ctx.drawImage === 'function') {
+        // Overlap by 0.6px to avoid hairline subpixel seams between adjacent slippy tiles
+        ctx.drawImage(entry.img, wx, wy, tileWorldSpan + 0.6, tileWorldSpan + 0.6);
+        drawnCount++;
+      } else {
+        // Clean cartographic placeholder grid cell while real OSM tile downloads
+        ctx.fillStyle = '#f2efe9';
+        ctx.fillRect(wx, wy, tileWorldSpan, tileWorldSpan);
+        ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(wx, wy, tileWorldSpan, tileWorldSpan);
+      }
+    }
+  }
+  return drawnCount > 0;
 }
 
-function drawHomePin(ctx, x, y, cityName, time) {
+function drawOsmBuilding(ctx, b, hasRealTiles) {
+  ctx.save();
+  if (b.poly && b.poly.length >= 3) {
+    const h3 = hasRealTiles ? 6 : (b.height3d || 12);
+    ctx.fillStyle = hasRealTiles ? 'rgba(249, 115, 22, 0.16)' : (b.roof || 'rgba(248,113,113,0.45)');
+    ctx.strokeStyle = hasRealTiles ? 'rgba(234, 88, 12, 0.55)' : '#475569';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(b.poly[0].x, b.poly[0].y - h3);
+    for (let i = 1; i < b.poly.length; i++) {
+      ctx.lineTo(b.poly[i].x, b.poly[i].y - h3);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = b.roof || 'rgba(248,113,113,0.4)';
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(b.x, b.y, b.w, b.h, 10);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawHomePin(ctx, x, y, time) {
   const bob = Math.sin(time * 4) * 5;
   ctx.save();
   ctx.translate(x, y);
 
-  // Starting Grid Pad on street
-  ctx.strokeStyle = '#fde047';
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
+  ctx.strokeStyle = '#ef4444';
   ctx.lineWidth = 4;
   ctx.setLineDash([10, 6]);
   ctx.beginPath();
-  ctx.arc(0, 0, 56, 0, Math.PI * 2);
+  ctx.arc(0, 0, 52, 0, Math.PI * 2);
+  ctx.fill();
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Floating GPS Home Pin badge
-  ctx.translate(0, -52 + bob);
+  ctx.translate(0, -48 + bob);
   ctx.fillStyle = '#ef4444';
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 3.5;
   ctx.beginPath();
-  ctx.roundRect(-64, -22, 128, 38, 19);
+  ctx.roundRect(-62, -20, 124, 36, 18);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 13px system-ui, sans-serif';
+  ctx.font = '900 12.5px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('🏠 HOME START', 0, -3);
+  ctx.fillText('🏠 MY HOME', 0, -2);
   ctx.restore();
 }
 
@@ -396,20 +411,24 @@ function drawCheckpointRing(ctx, x, y, num, isActive, time) {
   ctx.translate(x, y);
   ctx.scale(pulse, pulse);
 
-  ctx.fillStyle = isActive ? 'rgba(56, 189, 248, 0.24)' : 'rgba(148, 163, 184, 0.14)';
-  ctx.strokeStyle = isActive ? '#38bdf8' : '#94a3b8';
+  ctx.fillStyle = isActive ? 'rgba(2, 132, 199, 0.25)' : 'rgba(71, 85, 105, 0.18)';
+  ctx.strokeStyle = isActive ? '#0284c7' : '#475569';
   ctx.lineWidth = isActive ? 6 : 4;
   ctx.beginPath();
-  ctx.arc(0, 0, 68, 0, Math.PI * 2);
+  ctx.arc(0, 0, 64, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = isActive ? '#0284c7' : '#475569';
+  ctx.fillStyle = isActive ? '#0284c7' : '#334155';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.roundRect(-30, -16, 60, 32, 16);
+  ctx.roundRect(-30, -15, 60, 30, 15);
   ctx.fill();
+  ctx.stroke();
+
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 14px system-ui, sans-serif';
+  ctx.font = '900 13.5px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(`🚩 ${num}`, 0, 0);
@@ -422,9 +441,8 @@ function drawFinishArch(ctx, x, y, isActive, time) {
   ctx.translate(x, y);
   ctx.scale(pulse, pulse);
 
-  // Checkered Banner Strip
-  const w = 116;
-  const h = 28;
+  const w = 108;
+  const h = 26;
   ctx.fillStyle = '#ffffff';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 4;
@@ -432,19 +450,19 @@ function drawFinishArch(ctx, x, y, isActive, time) {
   ctx.roundRect(-w * 0.5, -h * 0.5, w, h, 8);
   ctx.fill();
 
-  const sq = 14;
+  const sq = 13;
   ctx.fillStyle = '#0f172a';
   for (let gx = -w * 0.5 + 4; gx < w * 0.5 - 8; gx += sq * 2) {
-    ctx.fillRect(gx, -h * 0.5 + 3, sq, 11);
-    ctx.fillRect(gx + sq, -h * 0.5 + 14, sq, 11);
+    ctx.fillRect(gx, -h * 0.5 + 3, sq, 10);
+    ctx.fillRect(gx + sq, -h * 0.5 + 13, sq, 10);
   }
   ctx.stroke();
 
   if (isActive) {
-    ctx.strokeStyle = '#4ade80';
+    ctx.strokeStyle = '#22c55e';
     ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.arc(0, 0, 76, 0, Math.PI * 2);
+    ctx.arc(0, 0, 72, 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.restore();
@@ -457,75 +475,74 @@ function drawObstacle(ctx, ob, time) {
 
   if (ob.kind === 'boost') {
     ctx.fillStyle = '#0284c7';
-    ctx.strokeStyle = '#bae6fd';
+    ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.roundRect(-34, -22, 68, 44, 10);
+    ctx.roundRect(-30, -20, 60, 40, 10);
     ctx.fill();
     ctx.stroke();
 
     const glow = 0.55 + Math.sin(time * 12) * 0.35;
     ctx.strokeStyle = `rgba(254, 240, 138, ${glow})`;
-    ctx.lineWidth = 4;
-    for (let x = -16; x <= 12; x += 14) {
+    ctx.lineWidth = 3.8;
+    for (let x = -14; x <= 10; x += 12) {
       ctx.beginPath();
-      ctx.moveTo(x - 6, -12);
-      ctx.lineTo(x + 6, 0);
-      ctx.lineTo(x - 6, 12);
+      ctx.moveTo(x - 5, -10);
+      ctx.lineTo(x + 5, 0);
+      ctx.lineTo(x - 5, 10);
       ctx.stroke();
     }
   } else if (ob.kind === 'ramp') {
     ctx.fillStyle = '#f97316';
-    ctx.strokeStyle = '#7c2d12';
-    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.roundRect(-32, -24, 64, 48, 8);
+    ctx.roundRect(-28, -21, 56, 42, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#fef08a';
     ctx.beginPath();
-    ctx.moveTo(-16, -14);
-    ctx.lineTo(18, 0);
-    ctx.lineTo(-16, 14);
+    ctx.moveTo(-14, -12);
+    ctx.lineTo(16, 0);
+    ctx.lineTo(-14, 12);
     ctx.closePath();
     ctx.fill();
   } else if (ob.kind === 'bumper') {
     ctx.fillStyle = '#ef4444';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3.5;
     ctx.beginPath();
-    ctx.arc(0, 0, 25, 0, Math.PI * 2);
+    ctx.arc(0, 0, 23, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#fde047';
     ctx.beginPath();
-    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
     ctx.fill();
   } else if (ob.kind === 'oil') {
     ctx.fillStyle = '#1e1b4b';
+    ctx.strokeStyle = '#c084fc';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(0, 0, 34, 24, 0.3, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 31, 22, 0.3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(192, 132, 252, 0.45)';
-    ctx.beginPath();
-    ctx.ellipse(-7, -5, 14, 8, 0.2, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.stroke();
   } else if (ob.kind === 'mud') {
     ctx.fillStyle = '#78350f';
-    ctx.strokeStyle = '#451a03';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.ellipse(0, 0, 44, 34, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 40, 30, -0.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   } else if (ob.kind === 'coin') {
     const bob = Math.sin(time * 6 + ob.x) * 3;
     ctx.fillStyle = '#facc15';
-    ctx.strokeStyle = '#b45309';
+    ctx.strokeStyle = '#92400e';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(0, bob, 15, 0, Math.PI * 2);
+    ctx.arc(0, bob, 14, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   } else if (ob.kind === 'cone') {
@@ -547,91 +564,85 @@ export function drawCar25D(ctx, car, time) {
 
   ctx.save();
 
-  // Separated Ground Shadow (moves offset when jumping off stunt ramps!)
   ctx.save();
-  ctx.translate(car.x + car.z * 0.35 + 4, car.y + car.z * 0.45 + 6);
+  ctx.translate(car.x + car.z * 0.35 + 4, car.y + car.z * 0.45 + 5);
   ctx.rotate(car.angle);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.36)';
   ctx.beginPath();
-  ctx.roundRect(-23, -14, 46, 28, 9);
+  ctx.roundRect(-20, -12, 40, 24, 8);
   ctx.fill();
   ctx.restore();
 
-  // Elevated Car Body
   ctx.translate(car.x, car.y - car.z * 0.55);
   ctx.scale(jumpScale, jumpScale);
 
   ctx.save();
   ctx.rotate(car.angle);
 
-  // 4 Tires
   ctx.fillStyle = '#0f172a';
-  const wheelW = spec.id === 'monster' ? 12 : 9;
-  const wheelH = spec.id === 'monster' ? 7 : 5;
-  ctx.fillRect(-17, -16, wheelW, wheelH);
-  ctx.fillRect(9, -16, wheelW, wheelH);
-  ctx.fillRect(-17, 11, wheelW, wheelH);
-  ctx.fillRect(9, 11, wheelW, wheelH);
+  const wheelW = spec.id === 'monster' ? 11 : 8;
+  const wheelH = spec.id === 'monster' ? 6 : 4.5;
+  ctx.fillRect(-15, -14, wheelW, wheelH);
+  ctx.fillRect(8, -14, wheelW, wheelH);
+  ctx.fillRect(-15, 9.5, wheelW, wheelH);
+  ctx.fillRect(8, 9.5, wheelW, wheelH);
 
-  // Chassis Body
   ctx.fillStyle = spec.color;
   ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.8;
   ctx.beginPath();
-  ctx.roundRect(-23, -13, 46, 26, 9);
+  ctx.roundRect(-20, -11, 40, 22, 8);
   ctx.fill();
   ctx.stroke();
 
-  // Racing Stripe
   ctx.fillStyle = spec.stripe;
-  ctx.fillRect(-20, -3, 40, 6);
+  ctx.fillRect(-17, -2.5, 34, 5);
 
-  // Cabin Windshield
   ctx.fillStyle = '#0f172a';
   ctx.beginPath();
-  ctx.roundRect(-8, -9, 20, 18, 5);
+  ctx.roundRect(-7, -8, 17, 16, 4);
   ctx.fill();
 
   ctx.fillStyle = '#bae6fd';
   ctx.beginPath();
-  ctx.roundRect(1, -7, 9, 14, 3);
+  ctx.roundRect(1, -6, 8, 12, 2.5);
   ctx.fill();
 
-  // Police Flashing Lightbar
   if (spec.siren) {
     ctx.fillStyle = Math.floor(time * 10) % 2 === 0 ? '#ef4444' : '#38bdf8';
-    ctx.fillRect(-3, -8, 5, 16);
+    ctx.fillRect(-2.5, -7, 4.5, 14);
   }
 
-  // Headlights
   ctx.fillStyle = '#fef08a';
-  ctx.fillRect(20, -10, 3, 5);
-  ctx.fillRect(20, 5, 3, 5);
+  ctx.fillRect(17, -8.5, 3, 4);
+  ctx.fillRect(17, 4.5, 3, 4);
 
-  ctx.restore(); // end car rotation
+  ctx.restore();
 
-  // Player / Rank Floating Tag
-  ctx.fillStyle = car.id === 1 ? '#0284c7' : car.id === 2 && !car.isBot ? '#be123c' : '#334155';
-  ctx.beginPath();
-  ctx.roundRect(-20, -33, 40, 16, 8);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '900 10px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(car.name, 0, -25);
+  if (car.name) {
+    ctx.fillStyle = car.id === 1 ? '#0284c7' : car.id === 2 && !car.isBot ? '#be123c' : '#334155';
+    ctx.beginPath();
+    ctx.roundRect(-19, -31, 38, 15, 7);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 9.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(car.name, 0, -23.5);
+  }
 
-  // Emoji Horn Emote Bubble
   if (car.emote && car.emoteTimer > 0) {
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.roundRect(-18, -68, 36, 30, 12);
+    ctx.roundRect(-18, -64, 36, 30, 12);
     ctx.fill();
     ctx.stroke();
     ctx.font = '18px system-ui, sans-serif';
-    ctx.fillText(car.emote, 0, -52);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(car.emote, 0, -48);
   }
 
   ctx.restore();
@@ -643,41 +654,48 @@ function drawViewportHUD(ctx, x, y, maxW, car, state, label) {
   const rankStr = rankLabels[(car.rank || 1) - 1] || `${car.rank}TH`;
   const spdKmh = Math.round(Math.hypot(car.vx, car.vy) * 0.36);
 
-  // Compact translucent racing cluster
-  const w = Math.min(maxW, 275);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  const w = Math.min(maxW, 285);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
   ctx.beginPath();
-  ctx.roundRect(x, y, w, 58, 16);
+  ctx.roundRect(x, y, w, 68, 16);
   ctx.fill();
 
   ctx.fillStyle = '#fde047';
-  ctx.font = '900 16px system-ui, sans-serif';
+  ctx.font = '900 15px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`${label} • ${rankStr}`, x + 12, y + 22);
+  ctx.fillText(`${label} • ${rankStr}`, x + 12, y + 21);
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = '800 13px system-ui, sans-serif';
+  ctx.font = '800 12.5px system-ui, sans-serif';
   ctx.textAlign = 'right';
   const lapInfo =
     state.mode === 'race' ? `LAP ${car.lap}/${state.map.laps} • ${spdKmh} KM/H` : `${spdKmh} KM/H`;
-  ctx.fillText(lapInfo, x + w - 12, y + 22);
+  ctx.fillText(lapInfo, x + w - 12, y + 21);
 
-  // Nitro Gauge Bar
+  // Live GPS Coordinates Badge
+  if (state.map.proj) {
+    const ll = state.map.proj.worldToLatLon(car.x, car.y);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`📍 ${ll.lat.toFixed(5)}°, ${ll.lon.toFixed(5)}°`, x + 12, y + 36);
+  }
+
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   ctx.beginPath();
-  ctx.roundRect(x + 12, y + 34, w - 24, 13, 6);
+  ctx.roundRect(x + 12, y + 46, w - 24, 13, 6);
   ctx.fill();
 
   const nitroW = Math.max(4, ((w - 24) * car.nitro) / 100);
   ctx.fillStyle = car.nitroActive ? '#fb923c' : '#38bdf8';
   ctx.beginPath();
-  ctx.roundRect(x + 12, y + 34, nitroW, 13, 6);
+  ctx.roundRect(x + 12, y + 46, nitroW, 13, 6);
   ctx.fill();
 
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 9.5px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('🔥 NITRO BOOST', x + w * 0.5, y + 43.5);
+  ctx.fillText('🔥 NITRO BOOST', x + w * 0.5, y + 55.5);
   ctx.restore();
 }
 
@@ -687,8 +705,8 @@ function drawMinimap(ctx, x, y, w, h, state, editorState) {
   const sy = h / MAP_H;
 
   ctx.save();
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-  ctx.strokeStyle = '#f8fafc';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.strokeStyle = '#38bdf8';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 14);
@@ -697,9 +715,8 @@ function drawMinimap(ctx, x, y, w, h, state, editorState) {
 
   ctx.translate(x, y);
 
-  // Minimap Roads
   ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.2;
   ctx.lineCap = 'round';
   for (const r of [...map.roads, ...(map.customRoads || [])]) {
     ctx.beginPath();
@@ -708,7 +725,6 @@ function drawMinimap(ctx, x, y, w, h, state, editorState) {
     ctx.stroke();
   }
 
-  // Minimap Checkpoints & Finish
   for (const cp of map.checkpoints) {
     ctx.fillStyle = '#38bdf8';
     ctx.beginPath();
@@ -718,21 +734,18 @@ function drawMinimap(ctx, x, y, w, h, state, editorState) {
   ctx.fillStyle = '#4ade80';
   ctx.fillRect(map.finish.x * sx - 4, map.finish.y * sy - 4, 8, 8);
 
-  // Home dot
   ctx.fillStyle = '#ef4444';
   ctx.beginPath();
   ctx.arc(map.home.x * sx, map.home.y * sy, 4.5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Racer dots
   for (const car of state.racers) {
     ctx.fillStyle = car.id === 1 ? '#fde047' : car.id === 2 && !car.isBot ? '#f43f5e' : '#ffffff';
     ctx.beginPath();
-    ctx.arc(car.x * sx, car.y * sy, car.isBot ? 3 : 4.5, 0, Math.PI * 2);
+    ctx.arc(car.x * sx, car.y * sy, car.isBot ? 2.8 : 4.5, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Editor Camera Viewport Box
   if (editorState) {
     ctx.strokeStyle = '#fde047';
     ctx.lineWidth = 1.5;
@@ -741,5 +754,22 @@ function drawMinimap(ctx, x, y, w, h, state, editorState) {
     ctx.strokeRect(editorState.camX * sx - vw * 0.5, editorState.camY * sy - vh * 0.5, vw, vh);
   }
 
+  ctx.restore();
+}
+
+function drawOsmAttribution(ctx, canvasW, canvasH, map) {
+  ctx.save();
+  const status = map.hasOverpassVectors ? 'LIVE OSM STREETS' : 'OSM TILES';
+  const text = `© OpenStreetMap contributors • ${status} (${map.centerLat.toFixed(4)}, ${map.centerLon.toFixed(4)})`;
+  ctx.font = '700 11px system-ui, sans-serif';
+  const tw = ctx.measureText(text).width + 18;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.beginPath();
+  ctx.roundRect(canvasW - tw - 10, canvasH - 24, tw, 19, 8);
+  ctx.fill();
+  ctx.fillStyle = '#cbd5e1';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, canvasW - 18, canvasH - 14.5);
   ctx.restore();
 }

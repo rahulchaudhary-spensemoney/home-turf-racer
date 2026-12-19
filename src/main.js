@@ -1,14 +1,22 @@
-// Home Turf Racer — Main Controller, Open-Map & Obstacle Designer, 1P/2P Split-Screen & Poki UI
+// Home Turf Racer — Real OpenStreetMap Controller, Live Nominatim/GPS Search,
+// Overpass Street Extractor, Smart Road-Snapping Obstacle Designer & 1P/2P Split-Screen!
 
 import { loadSave, writeSave, encodeCustomTrack, decodeCustomTrack } from './storage.js';
 import { poki } from './poki.js';
 import { sound } from './audio.js';
+import {
+  searchOpenStreetMapPlaces,
+  fetchRealOsmGeometry,
+  buildAutoCircuitFromOsmGraph,
+  snapPointToNearestRoad
+} from './osm.js';
 import {
   MAP_W,
   MAP_H,
   CARS,
   CITY_PRESETS,
   OBSTACLE_TOOLS,
+  buildRealOsmMap,
   generateCityMap
 } from './maps.js';
 import { createRacer, stepRaceSimulation, triggerCarEmote } from './physics.js';
@@ -36,12 +44,14 @@ const touchCtrl = {
 const mouseDrive = { active: false, clientX: 0, clientY: 0 };
 
 const editorState = {
-  tool: 'boost',
+  tool: 'pan', // 'pan' | 'home' | 'checkpoint' | 'finish' | 'road' | 'boost' | 'ramp' | ...
   placeAngle: 0,
+  autoAlignAngle: true,
   camX: MAP_W * 0.5,
   camY: MAP_H * 0.5,
-  zoom: 0.44,
+  zoom: 0.52,
   panning: false,
+  panMoved: false,
   panStartX: 0,
   panStartY: 0,
   camStartX: 0,
@@ -55,11 +65,15 @@ const editorState = {
 let lastFrame = performance.now();
 let accumulator = 0;
 const FIXED_DT = 1 / 60;
+let activeOverpassReqId = 0;
 
 const app = {
   twoPlayer: false,
-  presetId: save.selectedPreset || 'hometown',
+  presetId: save.selectedPreset || 'bengaluru',
   usingCustomMap: false,
+  loadingOsm: false,
+  searchResults: [],
+  lastOsmGeometry: null,
   modal: null,              // null | 'finish' | 'cities' | 'garage'
   garageTarget: 1,
   raceCoinsEarned: 0,
@@ -131,7 +145,7 @@ setupInputListeners();
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
 
-// Boot in 0ms!
+// Boot immediately on Frame 1 & stream live OpenStreetMap Overpass streets asynchronously!
 (function boot() {
   const sharedTrackCode = poki.getURLParam('track');
   const decoded = sharedTrackCode ? decodeCustomTrack(sharedTrackCode) : null;
@@ -139,39 +153,120 @@ window.addEventListener('resize', resizeCanvas);
   if (decoded) {
     save.customTrack = decoded;
     app.usingCustomMap = true;
-    startRaceOnMap(generateCityMap(decoded.cityName, decoded), false);
-    showToast(`🏠 LOADED SHARED TRACK: ${decoded.cityName.toUpperCase()}!`);
+    loadRealLocation(
+      { name: decoded.cityName, lat: decoded.centerLat, lon: decoded.centerLon },
+      decoded,
+      false,
+      false
+    );
+    showToast(`🌍 LOADED REAL OSM TRACK: ${decoded.cityName.toUpperCase()}!`);
+  } else if (save.customTrack && save.customTrack.centerLat) {
+    app.usingCustomMap = true;
+    loadRealLocation(
+      { name: save.customTrack.cityName, lat: save.customTrack.centerLat, lon: save.customTrack.centerLon },
+      save.customTrack,
+      false,
+      false
+    );
   } else {
     const preset = CITY_PRESETS.find((p) => p.id === app.presetId) || CITY_PRESETS[0];
-    startRaceOnMap(generateCityMap(preset.id), false);
+    loadRealLocation(preset, null, false, false);
   }
 
   requestAnimationFrame(loop);
 
   poki.init().then(() => {
     poki.gameLoadingFinished();
-    if (!app.modal && app.state.mode !== 'editor') {
+    if (!app.modal && app.state && app.state.mode !== 'editor') {
       poki.gameplayStart();
     }
   });
 })();
 
 // ============================================================================
-// RACE & MAP EDITOR INITIALIZATION
+// REAL OPENSTREETMAP LOCATION LOADER (TILES + OVERPASS VECTOR STREETS)
+// ============================================================================
+
+async function loadRealLocation(place, customOverrides = null, openInEditor = false, fireStart = true) {
+  const reqId = ++activeOverpassReqId;
+  app.lastOsmGeometry = null;
+
+  // 1. Render immediately on real OpenStreetMap slippy tiles at (lat, lon) with 0ms wait!
+  const instantMap = buildRealOsmMap(place, null, customOverrides);
+  if (openInEditor) {
+    app.state = {
+      mode: 'editor',
+      twoPlayer: app.twoPlayer,
+      map: instantMap,
+      racers: [createRacer({ id: 1, name: 'P1', carId: save.p1Car, x: instantMap.home.x, y: instantMap.home.y })],
+      particles: [],
+      skids: [],
+      finishOrder: [],
+      allHumansFinished: false,
+      countdown: 0,
+      raceTimer: 0,
+      shake: 0,
+      time: 0
+    };
+    enterMapEditor();
+  } else {
+    startRaceOnMap(instantMap, fireStart);
+  }
+
+  // 2. Fetch real OpenStreetMap Overpass vector streets & buildings in background!
+  if (typeof fetch !== 'function') return;
+  app.loadingOsm = true;
+  syncHUD();
+  showToast(`📡 LOADING REAL OPENSTREETMAP STREETS FOR ${place.name.toUpperCase()}...`);
+
+  try {
+    const osmGeom = await fetchRealOsmGeometry(place.lat, place.lon);
+    if (reqId !== activeOverpassReqId) return;
+    app.loadingOsm = false;
+
+    if (osmGeom && osmGeom.roads.length >= 3) {
+      app.lastOsmGeometry = osmGeom;
+      const upgradedMap = buildRealOsmMap(place, osmGeom, customOverrides);
+      const wasEditor = app.state && app.state.mode === 'editor';
+
+      if (wasEditor) {
+        app.state.map = upgradedMap;
+        editorState.camX = upgradedMap.home.x;
+        editorState.camY = upgradedMap.home.y;
+        persistCustomMapFromState();
+      } else if (app.state && app.state.raceTimer < 2.2) {
+        // Seamlessly upgrade starting grid onto real OSM street before race gets underway!
+        startRaceOnMap(upgradedMap, !app.modal);
+      } else if (app.state) {
+        app.state.map.roads = upgradedMap.roads;
+        app.state.map.buildings = upgradedMap.buildings;
+        app.state.map.osmGraph = upgradedMap.osmGraph;
+        app.state.map.hasOverpassVectors = true;
+      }
+      showToast(`✅ ${osmGeom.roads.length} REAL OPENSTREETMAP STREETS LOADED!`);
+    } else {
+      showToast('🗺️ REAL OSM TILES ACTIVE — DRAW CUSTOM ROADS & OBSTACLES!');
+    }
+  } catch (_err) {
+    if (reqId === activeOverpassReqId) app.loadingOsm = false;
+  }
+  syncHUD();
+}
+
+// ============================================================================
+// RACE & OPENSTREETMAP DESIGNER INITIALIZATION
 // ============================================================================
 
 function startRaceOnMap(mapObj, fireGameplayStart = true) {
   app.modal = null;
   app.raceCoinsEarned = 0;
 
-  // Reset taken coins & knocked cones
   for (const ob of mapObj.obstacles) {
     ob.taken = false;
     ob.vx = 0;
     ob.vy = 0;
   }
 
-  // Orient starting grid toward Checkpoint 1 or Finish!
   const firstTarget = mapObj.checkpoints[0] || mapObj.finish;
   const startAngle = Math.atan2(firstTarget.y - mapObj.home.y, firstTarget.x - mapObj.home.x);
   mapObj.home.angle = startAngle;
@@ -182,8 +277,8 @@ function startRaceOnMap(mapObj, fireGameplayStart = true) {
   const backY = -Math.sin(startAngle);
 
   const slot = (row, side) => ({
-    x: mapObj.home.x + backX * row * 48 + perpX * side * 24,
-    y: mapObj.home.y + backY * row * 48 + perpY * side * 24
+    x: mapObj.home.x + backX * row * 42 + perpX * side * 19,
+    y: mapObj.home.y + backY * row * 42 + perpY * side * 19
   });
 
   const s1 = slot(0, -1);
@@ -192,63 +287,22 @@ function startRaceOnMap(mapObj, fireGameplayStart = true) {
   const s4 = slot(1, 1);
 
   const racers = [
-    createRacer({
-      id: 1,
-      name: 'P1',
-      carId: save.p1Car,
-      x: s1.x,
-      y: s1.y,
-      angle: startAngle
-    })
+    createRacer({ id: 1, name: 'P1', carId: save.p1Car, x: s1.x, y: s1.y, angle: startAngle })
   ];
 
   if (app.twoPlayer) {
     racers.push(
-      createRacer({
-        id: 2,
-        name: 'P2',
-        carId: save.p2Car,
-        x: s2.x,
-        y: s2.y,
-        angle: startAngle
-      })
+      createRacer({ id: 2, name: 'P2', carId: save.p2Car, x: s2.x, y: s2.y, angle: startAngle })
     );
   } else {
     racers.push(
-      createRacer({
-        id: 2,
-        name: 'RIVAL',
-        isBot: true,
-        botSkill: 0.99,
-        carId: 'taxi',
-        x: s2.x,
-        y: s2.y,
-        angle: startAngle
-      })
+      createRacer({ id: 2, name: 'RIVAL', isBot: true, botSkill: 0.99, carId: 'taxi', x: s2.x, y: s2.y, angle: startAngle })
     );
   }
 
   racers.push(
-    createRacer({
-      id: 3,
-      name: 'DRIFT',
-      isBot: true,
-      botSkill: 0.95,
-      carId: 'rally',
-      x: s3.x,
-      y: s3.y,
-      angle: startAngle
-    }),
-    createRacer({
-      id: 4,
-      name: 'TURBO',
-      isBot: true,
-      botSkill: 0.92,
-      carId: 'police',
-      x: s4.x,
-      y: s4.y,
-      angle: startAngle
-    })
+    createRacer({ id: 3, name: 'DRIFT', isBot: true, botSkill: 0.95, carId: 'rally', x: s3.x, y: s3.y, angle: startAngle }),
+    createRacer({ id: 4, name: 'TURBO', isBot: true, botSkill: 0.92, carId: 'police', x: s4.x, y: s4.y, angle: startAngle })
   );
 
   app.state = {
@@ -276,23 +330,31 @@ function startRaceOnMap(mapObj, fireGameplayStart = true) {
 function enterMapEditor() {
   poki.gameplayStop();
   app.modal = null;
-  const currentMap = app.state ? app.state.map : generateCityMap(app.presetId);
+  if (!app.state) {
+    app.state = { mode: 'editor', map: generateCityMap(app.presetId), racers: [], particles: [], skids: [], time: 0 };
+  }
   app.state.mode = 'editor';
 
-  editorState.camX = MAP_W * 0.5;
-  editorState.camY = MAP_H * 0.5;
-  editorState.zoom = Math.min(
-    (window.innerWidth - 40) / MAP_W,
-    (window.innerHeight - 170) / MAP_H
-  );
+  editorState.camX = app.state.map.home.x;
+  editorState.camY = app.state.map.home.y;
+  editorState.zoom = 0.68;
   editorState.roadStart = null;
+  if (editorState.tool === 'pan') setActiveEditorTool('boost');
 
-  ui.cityInput.value = currentMap.cityName;
+  ui.cityInput.value = '';
+  ui.searchResultsBox.classList.add('hidden');
   ui.editorBar.classList.remove('hidden');
   renderModal();
   syncTouchVisibility();
   syncHUD();
-  showToast('🗺️ TAP ANYWHERE TO SET 🏠 HOME, ROADS & OBSTACLES!');
+}
+
+function setActiveEditorTool(toolId) {
+  editorState.tool = toolId;
+  editorState.roadStart = null;
+  document.querySelectorAll('.ht-tool').forEach((el) => {
+    el.classList.toggle('active', el.getAttribute('data-tool') === toolId);
+  });
 }
 
 function persistCustomMapFromState() {
@@ -300,6 +362,8 @@ function persistCustomMapFromState() {
   const m = app.state.map;
   save.customTrack = {
     cityName: m.cityName,
+    centerLat: m.centerLat,
+    centerLon: m.centerLon,
     laps: m.laps,
     home: { ...m.home },
     finish: { ...m.finish },
@@ -329,15 +393,14 @@ function loop(now) {
   if (!paused && app.state) {
     if (app.state.mode === 'editor') {
       app.state.time += frameDt;
-      // Allow WASD/Arrow camera panning in editor when not typing in input box!
       if (document.activeElement !== ui.cityInput) {
-        const panSpd = (650 / editorState.zoom) * frameDt;
+        const panSpd = (680 / editorState.zoom) * frameDt;
         if (keysDown.has('KeyA') || keysDown.has('ArrowLeft')) editorState.camX -= panSpd;
         if (keysDown.has('KeyD') || keysDown.has('ArrowRight')) editorState.camX += panSpd;
         if (keysDown.has('KeyW') || keysDown.has('ArrowUp')) editorState.camY -= panSpd;
         if (keysDown.has('KeyS') || keysDown.has('ArrowDown')) editorState.camY += panSpd;
-        editorState.camX = Math.max(200, Math.min(MAP_W - 200, editorState.camX));
-        editorState.camY = Math.max(200, Math.min(MAP_H - 200, editorState.camY));
+        editorState.camX = Math.max(160, Math.min(MAP_W - 160, editorState.camX));
+        editorState.camY = Math.max(160, Math.min(MAP_H - 160, editorState.camY));
       }
     } else {
       accumulator += frameDt;
@@ -358,7 +421,7 @@ function loop(now) {
 }
 
 // ============================================================================
-// DRIVING & MAP EDITOR INPUTS
+// DRIVING & REAL OPENSTREETMAP EDITOR INPUTS
 // ============================================================================
 
 function screenToEditorWorld(clientX, clientY) {
@@ -368,31 +431,21 @@ function screenToEditorWorld(clientX, clientY) {
   const wx = (cx - canvas.width * 0.5) / editorState.zoom + editorState.camX;
   const wy = (cy - canvas.height * 0.5) / editorState.zoom + editorState.camY;
   return {
-    x: Math.max(90, Math.min(MAP_W - 90, wx)),
-    y: Math.max(90, Math.min(MAP_H - 90, wy))
+    x: Math.max(80, Math.min(MAP_W - 80, wx)),
+    y: Math.max(80, Math.min(MAP_H - 80, wy))
   };
 }
 
 function setupInputListeners() {
   const GAME_KEYS = new Set([
-    'ArrowUp',
-    'ArrowDown',
-    'ArrowLeft',
-    'ArrowRight',
-    'Space',
-    'KeyW',
-    'KeyA',
-    'KeyS',
-    'KeyD',
-    'ShiftLeft',
-    'ShiftRight',
-    'Enter'
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'Enter'
   ]);
 
   window.addEventListener(
     'keydown',
     (e) => {
-      if (document.activeElement === ui.cityInput) return;
+      if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
       if (GAME_KEYS.has(e.code)) e.preventDefault();
       sound.unlock();
       if (!keysDown.has(e.code)) {
@@ -413,14 +466,13 @@ function setupInputListeners() {
     mouseDrive.active = false;
   });
 
-  // Editor Wheel Zoom
   canvas.addEventListener(
     'wheel',
     (e) => {
       if (!app.state || app.state.mode !== 'editor') return;
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.9;
-      editorState.zoom = Math.max(0.28, Math.min(1.35, editorState.zoom * factor));
+      const factor = e.deltaY < 0 ? 1.14 : 0.88;
+      editorState.zoom = Math.max(0.28, Math.min(1.6, editorState.zoom * factor));
     },
     { passive: false }
   );
@@ -430,22 +482,20 @@ function setupInputListeners() {
     if (app.modal || poki.isAdPlaying) return;
 
     if (app.state && app.state.mode === 'editor') {
+      ui.searchResultsBox.classList.add('hidden');
       const pt = screenToEditorWorld(e.clientX, e.clientY);
       editorState.cursorWorldX = pt.x;
       editorState.cursorWorldY = pt.y;
       editorState.cursorInside = true;
 
-      // Right-click or middle-click pans map!
-      if (e.button === 2 || e.button === 1) {
-        editorState.panning = true;
-        editorState.panStartX = e.clientX;
-        editorState.panStartY = e.clientY;
-        editorState.camStartX = editorState.camX;
-        editorState.camStartY = editorState.camY;
-        return;
-      }
-
-      handleEditorClick(pt.x, pt.y);
+      // Drag with right/middle button OR with 'pan' tool OR drag > 10px with any tool to pan OpenStreetMap!
+      editorState.panning = true;
+      editorState.panMoved = false;
+      editorState.panStartX = e.clientX;
+      editorState.panStartY = e.clientY;
+      editorState.camStartX = editorState.camX;
+      editorState.camStartY = editorState.camY;
+      editorState.isRightClick = e.button === 2 || e.button === 1;
       return;
     }
 
@@ -457,7 +507,6 @@ function setupInputListeners() {
       return;
     }
 
-    // 1P Mouse-Steer Drive on Canvas
     if (!app.twoPlayer) {
       mouseDrive.active = true;
       mouseDrive.clientX = e.clientX;
@@ -473,11 +522,19 @@ function setupInputListeners() {
       editorState.cursorInside = true;
 
       if (editorState.panning) {
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        editorState.camX =
-          editorState.camStartX - ((e.clientX - editorState.panStartX) * dpr) / editorState.zoom;
-        editorState.camY =
-          editorState.camStartY - ((e.clientY - editorState.panStartY) * dpr) / editorState.zoom;
+        const distPx = Math.hypot(e.clientX - editorState.panStartX, e.clientY - editorState.panStartY);
+        if (distPx > 8 || editorState.tool === 'pan' || editorState.isRightClick) {
+          editorState.panMoved = true;
+          const dpr = Math.min(2, window.devicePixelRatio || 1);
+          editorState.camX = Math.max(
+            160,
+            Math.min(MAP_W - 160, editorState.camStartX - ((e.clientX - editorState.panStartX) * dpr) / editorState.zoom)
+          );
+          editorState.camY = Math.max(
+            160,
+            Math.min(MAP_H - 160, editorState.camStartY - ((e.clientY - editorState.panStartY) * dpr) / editorState.zoom)
+          );
+        }
       }
       return;
     }
@@ -487,7 +544,16 @@ function setupInputListeners() {
     }
   });
 
-  window.addEventListener('pointerup', () => {
+  window.addEventListener('pointerup', (e) => {
+    if (app.state && app.state.mode === 'editor' && editorState.panning) {
+      const wasClick = !editorState.panMoved && !editorState.isRightClick && editorState.tool !== 'pan';
+      editorState.panning = false;
+      if (wasClick) {
+        const pt = screenToEditorWorld(e.clientX, e.clientY);
+        handleEditorClick(pt.x, pt.y);
+      }
+      return;
+    }
     editorState.panning = false;
     mouseDrive.active = false;
   });
@@ -498,45 +564,63 @@ function setupInputListeners() {
 function handleEditorClick(wx, wy) {
   const map = app.state.map;
   const tool = editorState.tool;
+  const allRoads = [...map.roads, ...(map.customRoads || [])];
+  const nearestRoad = snapPointToNearestRoad(wx, wy, allRoads);
 
   if (tool === 'home') {
-    map.home.x = wx;
-    map.home.y = wy;
+    // If clicked near a real OSM street, snap cleanly onto street center; otherwise exact spot!
+    const useSnap = nearestRoad.dist < 65;
+    map.home.x = Math.round(useSnap ? nearestRoad.x : wx);
+    map.home.y = Math.round(useSnap ? nearestRoad.y : wy);
+    if (useSnap) map.home.angle = nearestRoad.angle;
+    if (app.state.racers[0]) {
+      app.state.racers[0].x = map.home.x;
+      app.state.racers[0].y = map.home.y;
+    }
     sound.placeObject();
-    showToast('🏠 HOME START MOVED HERE!');
+    const ll = map.proj ? map.proj.worldToLatLon(map.home.x, map.home.y) : null;
+    showToast(
+      ll
+        ? `🏠 HOME PINNED AT ${ll.lat.toFixed(5)}°, ${ll.lon.toFixed(5)}°!`
+        : '🏠 HOME START SET!'
+    );
   } else if (tool === 'finish') {
-    map.finish.x = wx;
-    map.finish.y = wy;
+    const useSnap = nearestRoad.dist < 65;
+    map.finish.x = Math.round(useSnap ? nearestRoad.x : wx);
+    map.finish.y = Math.round(useSnap ? nearestRoad.y : wy);
     sound.placeObject();
-    showToast('🏁 FINISH LINE MOVED HERE!');
+    showToast('🏁 FINISH ARCH PLACED ON MAP!');
   } else if (tool === 'checkpoint') {
-    if (map.checkpoints.length >= 10) map.checkpoints.shift();
-    map.checkpoints.push({ x: wx, y: wy });
+    if (map.checkpoints.length >= 12) map.checkpoints.shift();
+    const useSnap = nearestRoad.dist < 70;
+    map.checkpoints.push({
+      x: Math.round(useSnap ? nearestRoad.x : wx),
+      y: Math.round(useSnap ? nearestRoad.y : wy)
+    });
     sound.placeObject();
-    showToast(`🚩 ADDED CHECKPOINT #${map.checkpoints.length}!`);
+    showToast(`🚩 CHECKPOINT #${map.checkpoints.length} PLACED!`);
   } else if (tool === 'road') {
     if (!editorState.roadStart) {
       editorState.roadStart = { x: wx, y: wy };
       sound.uiClick();
-      showToast('🛣️ TAP END POINT TO PAVE CUSTOM STREET!');
+      showToast('🛣️ TAP END POINT TO PAVE CUSTOM ROAD!');
     } else {
       map.customRoads = map.customRoads || [];
       map.customRoads.push({
-        x1: editorState.roadStart.x,
-        y1: editorState.roadStart.y,
-        x2: wx,
-        y2: wy,
-        width: 108
+        x1: Math.round(editorState.roadStart.x),
+        y1: Math.round(editorState.roadStart.y),
+        x2: Math.round(wx),
+        y2: Math.round(wy),
+        width: 76
       });
       editorState.roadStart = null;
       sound.placeObject();
-      showToast('🛣️ NEW STREET PAVED!');
+      showToast('🛣️ CUSTOM SHORTCUT ROAD PAVED!');
     }
   } else if (tool === 'erase') {
-    // Erase nearest obstacle, checkpoint, or custom road
     let removed = false;
     for (let i = map.obstacles.length - 1; i >= 0; i--) {
-      if (Math.hypot(map.obstacles[i].x - wx, map.obstacles[i].y - wy) < 60) {
+      if (Math.hypot(map.obstacles[i].x - wx, map.obstacles[i].y - wy) < 55) {
         map.obstacles.splice(i, 1);
         removed = true;
         break;
@@ -544,20 +628,29 @@ function handleEditorClick(wx, wy) {
     }
     if (!removed) {
       for (let i = map.checkpoints.length - 1; i >= 0; i--) {
-        if (Math.hypot(map.checkpoints[i].x - wx, map.checkpoints[i].y - wy) < 75) {
+        if (Math.hypot(map.checkpoints[i].x - wx, map.checkpoints[i].y - wy) < 70) {
           map.checkpoints.splice(i, 1);
           removed = true;
           break;
         }
       }
     }
+    if (!removed && map.customRoads && map.customRoads.length > 0) {
+      map.customRoads.pop();
+      removed = true;
+    }
     if (removed) sound.deleteObject();
   } else {
+    // Auto-align Boost Pads & Jump Ramps along the real OpenStreetMap street angle!
+    let angle = editorState.placeAngle;
+    if (editorState.autoAlignAngle && nearestRoad.dist < 75 && (tool === 'boost' || tool === 'ramp')) {
+      angle = nearestRoad.angle;
+    }
     map.obstacles.push({
       kind: tool,
-      x: wx,
-      y: wy,
-      angle: editorState.placeAngle,
+      x: Math.round(wx),
+      y: Math.round(wy),
+      angle,
       taken: false
     });
     sound.placeObject();
@@ -575,7 +668,6 @@ function buildDrivingInputs() {
       (keysDown.has('KeyD') || keysDown.has('ArrowRight') || touchCtrl[1].right ? 1 : 0) -
       (keysDown.has('KeyA') || keysDown.has('ArrowLeft') || touchCtrl[1].left ? 1 : 0);
 
-    // Mouse hold-to-drive toward cursor relative to screen center!
     if (throttle === 0 && steer === 0 && mouseDrive.active && app.state) {
       const car = app.state.racers[0];
       const dx = mouseDrive.clientX - window.innerWidth * 0.5;
@@ -599,7 +691,6 @@ function buildDrivingInputs() {
     return { 1: { throttle, steer, nitro } };
   }
 
-  // 2P Split-Screen Driving: P1 = WASD + Space | P2 = Arrows + Enter/ShiftRight
   return {
     1: {
       throttle: (keysDown.has('KeyW') || touchCtrl[1].gas ? 1 : 0) - (keysDown.has('KeyS') ? 1 : 0),
@@ -649,26 +740,29 @@ async function runRewardedAction(onGranted) {
 }
 
 // ============================================================================
-// OVERLAY UI, OPEN-MAP DESIGNER TOOLBAR, TOUCH CONTROLS & MODALS
+// OVERLAY UI, REAL OPENSTREETMAP SEARCH & GPS, DESIGNER DOCK & MODALS
 // ============================================================================
 
 function buildOverlayDOM() {
   const root = document.createElement('div');
   root.id = 'ht-ui';
 
-  const toolsHTML = OBSTACLE_TOOLS.map(
-    (t) => `
-      <button class="ht-tool ${t.id === editorState.tool ? 'active' : ''}" data-tool="${t.id}" title="${t.name}">
-        <span>${t.icon}</span><small>${t.name}</small>
-      </button>
-    `
-  ).join('');
+  const allTools = [{ id: 'pan', icon: '🖐️', name: 'Pan Map' }, ...OBSTACLE_TOOLS];
+  const toolsHTML = allTools
+    .map(
+      (t) => `
+        <button class="ht-tool ${t.id === editorState.tool ? 'active' : ''}" data-tool="${t.id}" title="${t.name}">
+          <span>${t.icon}</span><small>${t.name}</small>
+        </button>
+      `
+    )
+    .join('');
 
   root.innerHTML = `
     <div class="ht-topbar">
       <div class="ht-group">
-        <button class="ht-pill" id="btn-cities">🌍 <span id="lbl-city">HOMETOWN</span></button>
-        <button class="ht-pill ht-edit-pill" id="btn-editor">🗺️ <span id="lbl-editor">DESIGN MY HOME MAP</span></button>
+        <button class="ht-pill" id="btn-cities">🌍 <span id="lbl-city">OPENSTREETMAP</span></button>
+        <button class="ht-pill ht-edit-pill" id="btn-editor">🗺️ <span id="lbl-editor">SEARCH & DESIGN ON OSM</span></button>
         <button class="ht-pill" id="btn-2p">👥 <span id="lbl-2p">1P / 2P SPLIT</span></button>
       </div>
       <div class="ht-group">
@@ -679,16 +773,22 @@ function buildOverlayDOM() {
       </div>
     </div>
 
-    <!-- Interactive Open-Map & Home Obstacle Designer Dock -->
+    <!-- Real OpenStreetMap Search, GPS Locator & Obstacle Track Designer -->
     <div class="ht-editor-dock hidden" id="editor-bar">
-      <div class="ht-search-row">
-        <span>🏠 My City / Home Street:</span>
-        <input id="city-input" type="text" maxlength="24" placeholder="Type any city, area, or street..." />
-        <button class="ht-mini-btn ht-green" id="btn-gen-map">🔍 Load Area</button>
-        <button class="ht-mini-btn" id="btn-rot">🔄 Rotate (${Math.round((editorState.placeAngle * 180) / Math.PI)}°)</button>
-        <button class="ht-mini-btn" id="btn-clear-cp">🚩 Reset Route</button>
-        <button class="ht-mini-btn" id="btn-share-map">🔗 Share Map</button>
-        <button class="ht-mini-btn ht-race-go" id="btn-race-now">🏁 RACE HERE ▶</button>
+      <div class="ht-search-wrap">
+        <div class="ht-search-row">
+          <input id="city-input" type="text" placeholder="Search real OpenStreetMap address, home street, city, or lat,lon..." />
+          <button class="ht-mini-btn ht-green" id="btn-osm-search">🔍 Search OSM</button>
+          <button class="ht-mini-btn ht-gps-btn" id="btn-my-gps" title="Jump to my real GPS street">📍 My GPS</button>
+          <button class="ht-mini-btn" id="btn-auto-route" title="Auto-place circuit on real OSM intersections">✨ Auto-Route</button>
+          <button class="ht-mini-btn" id="btn-zoom-in">➕</button>
+          <button class="ht-mini-btn" id="btn-zoom-out">➖</button>
+          <button class="ht-mini-btn" id="btn-rot">🔄 Rotate</button>
+          <button class="ht-mini-btn" id="btn-clear-cp">🧹 Clear</button>
+          <button class="ht-mini-btn" id="btn-share-map">🔗 Share</button>
+          <button class="ht-mini-btn ht-race-go" id="btn-race-now">🏁 RACE HERE ▶</button>
+        </div>
+        <div class="ht-results hidden" id="osm-results"></div>
       </div>
       <div class="ht-tools-strip">${toolsHTML}</div>
     </div>
@@ -720,11 +820,16 @@ function buildOverlayDOM() {
     btnMute: root.querySelector('#btn-mute'),
     editorBar: root.querySelector('#editor-bar'),
     cityInput: root.querySelector('#city-input'),
-    btnGenMap: root.querySelector('#btn-gen-map'),
+    btnOsmSearch: root.querySelector('#btn-osm-search'),
+    btnMyGps: root.querySelector('#btn-my-gps'),
+    btnAutoRoute: root.querySelector('#btn-auto-route'),
+    btnZoomIn: root.querySelector('#btn-zoom-in'),
+    btnZoomOut: root.querySelector('#btn-zoom-out'),
     btnRot: root.querySelector('#btn-rot'),
     btnClearCp: root.querySelector('#btn-clear-cp'),
     btnShareMap: root.querySelector('#btn-share-map'),
     btnRaceNow: root.querySelector('#btn-race-now'),
+    searchResultsBox: root.querySelector('#osm-results'),
     touchLayer: root.querySelector('#touch-layer'),
     modalBg: root.querySelector('#modal-bg'),
     toast: root.querySelector('#ht-toast')
@@ -752,10 +857,11 @@ function buildOverlayDOM() {
     sound.uiClick();
     app.twoPlayer = !app.twoPlayer;
     rebuildTouchControls(refs.touchLayer);
-    if (app.state) {
+    if (app.state && app.state.mode !== 'editor') {
       startRaceOnMap(app.state.map, true);
-      showToast(app.twoPlayer ? '👥 2P SPLIT-SCREEN: WASD vs ARROWS!' : '👤 1P FULLSCREEN RACE!');
     }
+    showToast(app.twoPlayer ? '👥 2P SPLIT-SCREEN ENABLED!' : '👤 1P FULLSCREEN ENABLED!');
+    syncHUD(refs);
   });
 
   refs.btnGarage.addEventListener('click', () => {
@@ -785,37 +891,156 @@ function buildOverlayDOM() {
     syncHUD(refs);
   });
 
-  // Open-Map Neighborhood Search / Generation!
-  const loadTypedArea = () => {
-    const q = refs.cityInput.value.trim() || 'My Home Street';
-    app.state.map = generateCityMap(q);
-    persistCustomMapFromState();
-    sound.placeObject();
-    syncHUD(refs);
-    showToast(`🗺️ GENERATED "${q.toUpperCase()}" STREET MAP!`);
+  // Real OpenStreetMap Nominatim Geocoding Search + Raw "lat, lon" Support!
+  const executeRealOsmSearch = async () => {
+    const raw = refs.cityInput.value.trim();
+    if (!raw) {
+      showToast('🔍 TYPE ANY CITY, NEIGHBORHOOD, OR ADDRESS!');
+      return;
+    }
+
+    // Check if user pasted direct "lat, lon" coordinates (e.g. "12.9716, 77.5946")
+    const coordMatch = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (coordMatch) {
+      const lat = Number(coordMatch[1]);
+      const lon = Number(coordMatch[2]);
+      if (lat >= -85 && lat <= 85 && lon >= -180 && lon <= 180) {
+        refs.searchResultsBox.classList.add('hidden');
+        await loadRealLocation({ name: `GPS ${lat.toFixed(4)}, ${lon.toFixed(4)}`, lat, lon }, null, true, false);
+        return;
+      }
+    }
+
+    showToast(`🌍 SEARCHING OPENSTREETMAP FOR "${raw.toUpperCase()}"...`);
+    try {
+      const places = await searchOpenStreetMapPlaces(raw);
+      if (!places || places.length === 0) {
+        showToast('⚠️ NO EXACT MATCH — TRY CITY OR AREA NAME!');
+        return;
+      }
+      if (places.length === 1) {
+        refs.searchResultsBox.classList.add('hidden');
+        await loadRealLocation(
+          { name: places[0].shortName, lat: places[0].lat, lon: places[0].lon },
+          null,
+          true,
+          false
+        );
+        return;
+      }
+
+      // Show selectable real OpenStreetMap results list!
+      refs.searchResultsBox.innerHTML = places
+        .map(
+          (pl, idx) => `
+            <button class="ht-res-item" data-ridx="${idx}">
+              <b>📍 ${pl.shortName}</b>
+              <span>${pl.displayName}</span>
+            </button>
+          `
+        )
+        .join('');
+      refs.searchResultsBox.classList.remove('hidden');
+
+      refs.searchResultsBox.querySelectorAll('.ht-res-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = places[Number(btn.getAttribute('data-ridx'))];
+          refs.searchResultsBox.classList.add('hidden');
+          refs.cityInput.value = picked.shortName;
+          loadRealLocation(
+            { name: picked.shortName, lat: picked.lat, lon: picked.lon },
+            null,
+            true,
+            false
+          );
+        });
+      });
+    } catch (_err) {
+      showToast('⚠️ NETWORK BUSY — PICK A WORLD PRESET OR PASTE LAT,LON!');
+    }
   };
 
-  refs.btnGenMap.addEventListener('click', loadTypedArea);
+  refs.btnOsmSearch.addEventListener('click', executeRealOsmSearch);
   refs.cityInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       refs.cityInput.blur();
-      loadTypedArea();
+      executeRealOsmSearch();
     }
+  });
+
+  // One-Tap Browser GPS Locator ("Jump straight to my real home street!")
+  refs.btnMyGps.addEventListener('click', () => {
+    sound.uiClick();
+    if (!navigator.geolocation) {
+      showToast('⚠️ GPS NOT SUPPORTED IN THIS BROWSER — TYPE YOUR STREET!');
+      return;
+    }
+    showToast('📍 REQUESTING YOUR REAL GPS COORDINATES...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        loadRealLocation(
+          { name: 'My Real Home Street', lat, lon },
+          null,
+          true,
+          false
+        );
+      },
+      () => {
+        showToast('⚠️ GPS PERMISSION DECLINED — SEARCH YOUR STREET ABOVE!');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
+
+  // Auto-Route real OpenStreetMap streets around current Home Pin!
+  refs.btnAutoRoute.addEventListener('click', () => {
+    sound.placeObject();
+    if (!app.state) return;
+    if (app.lastOsmGeometry) {
+      const circuit = buildAutoCircuitFromOsmGraph(
+        app.lastOsmGeometry,
+        app.state.map.home.x,
+        app.state.map.home.y
+      );
+      app.state.map.home = circuit.home;
+      app.state.map.checkpoints = circuit.checkpoints;
+      app.state.map.finish = circuit.finish;
+      app.state.map.obstacles = circuit.obstacles;
+      persistCustomMapFromState();
+      showToast('✨ AUTO-BUILT STREET CIRCUIT AROUND YOUR HOME!');
+    } else {
+      showToast('✨ TAP 🚩 CHECKPOINT ON ANY STREET CORNERS!');
+    }
+  });
+
+  refs.btnZoomIn.addEventListener('click', () => {
+    sound.uiClick();
+    editorState.zoom = Math.min(1.6, editorState.zoom * 1.22);
+  });
+
+  refs.btnZoomOut.addEventListener('click', () => {
+    sound.uiClick();
+    editorState.zoom = Math.max(0.28, editorState.zoom / 1.22);
   });
 
   refs.btnRot.addEventListener('click', () => {
     sound.uiClick();
+    editorState.autoAlignAngle = false;
     editorState.placeAngle = (editorState.placeAngle + Math.PI * 0.25) % (Math.PI * 2);
-    refs.btnRot.textContent = `🔄 Rotate (${Math.round((editorState.placeAngle * 180) / Math.PI)}°)`;
+    showToast(`🔄 MANUAL TOOL ANGLE: ${Math.round((editorState.placeAngle * 180) / Math.PI)}°`);
   });
 
   refs.btnClearCp.addEventListener('click', () => {
     sound.deleteObject();
     if (app.state) {
       app.state.map.checkpoints = [];
+      app.state.map.obstacles = [];
+      app.state.map.customRoads = [];
       persistCustomMapFromState();
-      showToast('🚩 ROUTE CLEARED — TAP 🚩 CHECKPOINT TO PLACE NEW PATH!');
+      showToast('🧹 CLEARED ROUTE & OBSTACLES — BUILD YOUR OWN!');
     }
   });
 
@@ -826,7 +1051,7 @@ function buildOverlayDOM() {
     const url = await poki.shareableURL({ track: code });
     try {
       await navigator.clipboard.writeText(url);
-      showToast('🔗 CUSTOM HOME TRACK LINK COPIED!');
+      showToast('🔗 REAL OPENSTREETMAP TRACK LINK COPIED!');
     } catch (_e) {
       showToast('🔗 SHAREABLE TRACK READY!');
     }
@@ -841,10 +1066,9 @@ function buildOverlayDOM() {
   root.querySelectorAll('.ht-tool').forEach((b) => {
     b.addEventListener('click', () => {
       sound.uiClick();
-      editorState.tool = b.getAttribute('data-tool');
-      editorState.roadStart = null;
-      root.querySelectorAll('.ht-tool').forEach((el) => el.classList.remove('active'));
-      b.classList.add('active');
+      const tid = b.getAttribute('data-tool');
+      if (tid === 'boost' || tid === 'ramp') editorState.autoAlignAngle = true;
+      setActiveEditorTool(tid);
     });
   });
 
@@ -925,10 +1149,10 @@ function syncTouchVisibility(refs = ui) {
 
 function syncHUD(refs = ui) {
   if (!refs) return;
-  const mapName = app.state ? app.state.map.cityName : 'Hometown';
-  refs.lblCity.textContent = mapName.toUpperCase().slice(0, 16);
+  const mapName = app.state ? app.state.map.cityName : 'OpenStreetMap';
+  refs.lblCity.textContent = (app.loadingOsm ? '📡 ' : '') + mapName.toUpperCase().slice(0, 18);
   const inEditor = app.state && app.state.mode === 'editor';
-  refs.lblEditor.textContent = inEditor ? '🏁 RACE NOW' : 'DESIGN MY HOME MAP';
+  refs.lblEditor.textContent = inEditor ? '🏁 START RACE' : 'SEARCH & DESIGN ON OSM';
   refs.btnEditor.classList.toggle('active-pill', inEditor);
   refs.lbl2P.textContent = app.twoPlayer ? '2P SPLIT ON' : '1P / 2P SPLIT';
   refs.btn2P.classList.toggle('active-pill', app.twoPlayer);
@@ -968,13 +1192,12 @@ function renderModal() {
       ? `🏆 ${app.lastWinner.name} WINS (${medals[(app.lastRank || 1) - 1]})`
       : medals[(app.lastRank || 1) - 1];
 
-    // Poki UI Rule: Primary non-rewarded button is equal or larger than 🎬 rewarded ad button
     bg.innerHTML = `
       <div class="ht-card">
         <div style="font-size:48px">${app.lastRank === 1 ? '🏆' : '🏁'}</div>
         <h2>${headline}</h2>
         <p class="ht-stat">
-          🗺️ ${app.state.map.cityName} • ⏱️ <b>${app.state.raceTimer.toFixed(2)}s</b> • 🪙 <b>+${app.lastPrize}</b>
+          🌍 ${app.state.map.cityName} • ⏱️ <b>${app.state.raceTimer.toFixed(2)}s</b> • 🪙 <b>+${app.lastPrize}</b>
         </p>
         <div class="ht-btn-row">
           ${
@@ -982,12 +1205,12 @@ function renderModal() {
               ? `<button class="ht-btn ht-btn-ad" id="m-dbl">🎬 2x COINS (+${app.lastPrize})</button>`
               : `<button class="ht-btn ht-btn-off" disabled>✅ 2x CLAIMED</button>`
           }
-          <button class="ht-btn ht-btn-go" id="m-next">NEXT CITY RACE ▶</button>
+          <button class="ht-btn ht-btn-go" id="m-next">NEXT REAL CITY ▶</button>
         </div>
         <div class="ht-sub-row">
           <button class="ht-btn ht-btn-ghost" id="m-rematch">↻ REMATCH</button>
-          <button class="ht-btn ht-btn-ghost" id="m-edit">🗺️ EDIT OBSTACLES</button>
-          <button class="ht-btn ht-btn-ghost" id="m-share">🔗 CHALLENGE FRIEND</button>
+          <button class="ht-btn ht-btn-ghost" id="m-edit">🗺️ DESIGN ON OSM</button>
+          <button class="ht-btn ht-btn-ghost" id="m-share">🔗 SHARE OSM TRACK</button>
         </div>
       </div>
     `;
@@ -1013,7 +1236,7 @@ function renderModal() {
         save.selectedPreset = nextPreset.id;
         app.usingCustomMap = false;
         writeSave(save);
-        startRaceOnMap(generateCityMap(nextPreset.id), true);
+        loadRealLocation(nextPreset, null, false, true);
       });
     });
 
@@ -1034,7 +1257,7 @@ function renderModal() {
       const url = await poki.shareableURL({ track: code });
       try {
         await navigator.clipboard.writeText(url);
-        showToast('🔗 TRACK CHALLENGE LINK COPIED!');
+        showToast('🔗 REAL OPENSTREETMAP TRACK LINK COPIED!');
       } catch (_e) {
         showToast('🔗 LINK READY!');
       }
@@ -1043,21 +1266,22 @@ function renderModal() {
   }
 
   if (app.modal === 'cities') {
-    const customBtn = save.customTrack
-      ? `
-        <button class="ht-city-card custom" id="m-load-custom">
-          <b>🏠 My Saved Home Track: ${save.customTrack.cityName}</b>
-          <span>${save.customTrack.obstacles.length} Obstacles • Tap to Race!</span>
-        </button>
-      `
-      : '';
+    const customBtn =
+      save.customTrack && save.customTrack.centerLat
+        ? `
+          <button class="ht-city-card custom" id="m-load-custom">
+            <b>🏠 My Saved OpenStreetMap Track: ${save.customTrack.cityName}</b>
+            <span>📍 ${save.customTrack.centerLat.toFixed(4)}°, ${save.customTrack.centerLon.toFixed(4)}° • ${save.customTrack.obstacles.length} Obstacles</span>
+          </button>
+        `
+        : '';
 
     const listHTML = CITY_PRESETS.map((p) => {
       const won = save.cityTrophies[p.id];
       return `
         <button class="ht-city-card ${p.id === app.presetId && !app.usingCustomMap ? 'active' : ''}" data-city="${p.id}">
           <b>${won ? '🏆' : '🌍'} ${p.name}</b>
-          <span>${p.laps} Laps • ${p.theme.toUpperCase()}</span>
+          <span>📍 ${p.lat.toFixed(4)}°, ${p.lon.toFixed(4)}° (Real OpenStreetMap)</span>
         </button>
       `;
     }).join('');
@@ -1065,14 +1289,23 @@ function renderModal() {
     bg.innerHTML = `
       <div class="ht-card ht-card-wide">
         <div class="ht-hdr">
-          <h2>🌍 SELECT WORLD MAP OR BUILD YOUR HOME</h2>
+          <h2>🌍 OPENSTREETMAP WORLD EXPLORER</h2>
           <button class="ht-x" id="m-x">✕</button>
         </div>
+
+        <div class="ht-modal-search">
+          <input id="modal-osm-q" type="text" placeholder="Type ANY real street, home area, landmark, or city on Earth..." />
+          <button class="ht-mini-btn ht-green" id="m-do-search">🔍 Search OSM</button>
+          <button class="ht-mini-btn ht-gps-btn" id="m-do-gps">📍 My GPS</button>
+        </div>
+        <div id="modal-osm-results" class="ht-modal-res"></div>
+
         ${customBtn}
         <div class="ht-city-grid">${listHTML}</div>
-        <div class="ht-sub-row" style="margin-top:14px">
-          <button class="ht-btn ht-btn-go" id="m-open-builder">🏠 SEARCH & DESIGN MY HOME STREET ▶</button>
-        </div>
+
+        <p class="ht-privacy-note">
+          Map data & geocoding © OpenStreetMap contributors (ODbL). Optional GPS stays locally in your browser and is never stored on external accounts.
+        </p>
       </div>
     `;
 
@@ -1081,29 +1314,98 @@ function renderModal() {
       closeModal();
     });
 
+    const qInput = bg.querySelector('#modal-osm-q');
+    const resDiv = bg.querySelector('#modal-osm-results');
+
+    const runModalSearch = async () => {
+      const q = qInput.value.trim();
+      if (!q) return;
+      resDiv.innerHTML = `<div style="padding:8px;font-weight:800;color:#0284c7">📡 Searching real OpenStreetMap...</div>`;
+      try {
+        const places = await searchOpenStreetMapPlaces(q);
+        if (!places.length) {
+          resDiv.innerHTML = `<div style="padding:8px;color:#ef4444;font-weight:800">No match found — try adding city or country name!</div>`;
+          return;
+        }
+        resDiv.innerHTML = places
+          .map(
+            (pl, i) => `
+              <button class="ht-res-item" data-midx="${i}">
+                <b>📍 ${pl.shortName} — Open in Track Designer ▶</b>
+                <span>${pl.displayName}</span>
+              </button>
+            `
+          )
+          .join('');
+        resDiv.querySelectorAll('[data-midx]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const picked = places[Number(b.getAttribute('data-midx'))];
+            sound.uiClick();
+            loadRealLocation(
+              { name: picked.shortName, lat: picked.lat, lon: picked.lon },
+              null,
+              true,
+              false
+            );
+          });
+        });
+      } catch (_e) {
+        resDiv.innerHTML = `<div style="padding:8px;color:#ef4444;font-weight:800">Search unavailable right now — pick a city below!</div>`;
+      }
+    };
+
+    bg.querySelector('#m-do-search').addEventListener('click', runModalSearch);
+    qInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runModalSearch();
+      }
+    });
+
+    bg.querySelector('#m-do-gps').addEventListener('click', () => {
+      sound.uiClick();
+      if (!navigator.geolocation) {
+        showToast('⚠️ GPS UNAVAILABLE — SEARCH YOUR ADDRESS ABOVE!');
+        return;
+      }
+      showToast('📍 LOCATING YOUR REAL STREET...');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          loadRealLocation(
+            { name: 'My Real Home Street', lat: pos.coords.latitude, lon: pos.coords.longitude },
+            null,
+            true,
+            false
+          );
+        },
+        () => showToast('⚠️ GPS PERMISSION DECLINED — TYPE YOUR STREET ABOVE!')
+      );
+    });
+
     const loadCustom = bg.querySelector('#m-load-custom');
     if (loadCustom) {
       loadCustom.addEventListener('click', () => {
         sound.uiClick();
         app.usingCustomMap = true;
-        startRaceOnMap(generateCityMap(save.customTrack.cityName, save.customTrack), true);
+        loadRealLocation(
+          { name: save.customTrack.cityName, lat: save.customTrack.centerLat, lon: save.customTrack.centerLon },
+          save.customTrack,
+          false,
+          true
+        );
       });
     }
-
-    bg.querySelector('#m-open-builder').addEventListener('click', () => {
-      sound.uiClick();
-      enterMapEditor();
-    });
 
     bg.querySelectorAll('[data-city]').forEach((b) => {
       b.addEventListener('click', () => {
         sound.uiClick();
         const cid = b.getAttribute('data-city');
+        const preset = CITY_PRESETS.find((p) => p.id === cid) || CITY_PRESETS[0];
         app.presetId = cid;
         app.usingCustomMap = false;
         save.selectedPreset = cid;
         writeSave(save);
-        runCommercialTransition(() => startRaceOnMap(generateCityMap(cid), true));
+        runCommercialTransition(() => loadRealLocation(preset, null, false, true));
       });
     });
     return;
@@ -1221,7 +1523,7 @@ function applyEquippedCars() {
 }
 
 function showToast(msg) {
-  app.toastTimer = 2.4;
+  app.toastTimer = 2.6;
   ui.toast.textContent = msg;
   ui.toast.classList.add('visible');
 }
@@ -1247,41 +1549,57 @@ function injectStyles() {
     .ht-coin-pill { background: #fef08a; }
     .ht-icon-pill { padding: 7px 11px; font-size: 15px; }
 
-    /* Open-Map & Home Obstacle Designer Dock */
+    /* Real OpenStreetMap Designer Dock */
     .ht-editor-dock {
-      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
-      background: rgba(15, 23, 42, 0.9); border: 3px solid #38bdf8;
-      border-radius: 22px; padding: 10px 14px; width: min(96vw, 1060px);
+      position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.92); border: 3px solid #38bdf8;
+      border-radius: 22px; padding: 10px 14px; width: min(96vw, 1120px);
       pointer-events: auto; backdrop-filter: blur(6px);
     }
+    .ht-search-wrap { position: relative; margin-bottom: 8px; }
     .ht-search-row {
-      display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-      margin-bottom: 8px; color: #f8fafc; font-weight: 800; font-size: 13px;
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
     }
-    #city-input {
-      border: 2px solid #38bdf8; border-radius: 10px; padding: 6px 10px;
-      font-weight: 800; font-size: 13px; background: #ffffff; color: #0f172a;
-      min-width: 190px; user-select: text; -webkit-user-select: text;
+    #city-input, #modal-osm-q {
+      flex: 1; min-width: 220px; border: 2px solid #38bdf8; border-radius: 10px;
+      padding: 7px 11px; font-weight: 800; font-size: 13px; background: #ffffff;
+      color: #0f172a; user-select: text; -webkit-user-select: text;
     }
     .ht-mini-btn {
-      border: 2px solid #0f172a; border-radius: 10px; padding: 6px 10px;
+      border: 2px solid #0f172a; border-radius: 10px; padding: 7px 10px;
       font-weight: 900; font-size: 12px; background: #e2e8f0; color: #0f172a; cursor: pointer;
     }
     .ht-green { background: #38bdf8; }
-    .ht-race-go { background: #4ade80; font-size: 13px; margin-left: auto; padding: 7px 14px; }
-    .ht-tools-strip {
-      display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
+    .ht-gps-btn { background: #fde047; }
+    .ht-race-go { background: #4ade80; font-size: 13px; padding: 7px 14px; }
+
+    .ht-results {
+      position: absolute; bottom: 100%; left: 0; right: 0; margin-bottom: 6px;
+      background: #ffffff; border: 3px solid #0f172a; border-radius: 14px;
+      max-height: 220px; overflow-y: auto; z-index: 30; box-shadow: 0 8px 24px rgba(0,0,0,0.35);
     }
+    .ht-modal-search { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+    .ht-modal-res { margin-bottom: 10px; text-align: left; max-height: 170px; overflow-y: auto; }
+    .ht-res-item {
+      width: 100%; text-align: left; padding: 9px 12px; border: none;
+      border-bottom: 1px solid #e2e8f0; background: #ffffff; cursor: pointer;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .ht-res-item:hover { background: #e0f2fe; }
+    .ht-res-item b { font-size: 13px; color: #0f172a; }
+    .ht-res-item span { font-size: 11px; color: #64748b; }
+
+    .ht-tools-strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
     .ht-tool {
       border: 2px solid #334155; border-radius: 12px; background: #1e293b;
-      color: #f8fafc; padding: 6px 9px; display: flex; flex-direction: column;
-      align-items: center; min-width: 72px; cursor: pointer; font-size: 17px;
+      color: #f8fafc; padding: 6px 8px; display: flex; flex-direction: column;
+      align-items: center; min-width: 70px; cursor: pointer; font-size: 17px;
     }
     .ht-tool small { font-size: 10px; font-weight: 800; margin-top: 2px; white-space: nowrap; }
     .ht-tool.active { background: #fde047; color: #0f172a; border-color: #ffffff; }
 
     .ht-emote-bar {
-      position: fixed; left: 14px; bottom: 14px; display: flex; gap: 6px; pointer-events: auto;
+      position: fixed; left: 14px; bottom: 28px; display: flex; gap: 6px; pointer-events: auto;
     }
     .ht-emote {
       width: 38px; height: 38px; border-radius: 50%; border: 2px solid #0f172a;
@@ -1290,8 +1608,8 @@ function injectStyles() {
 
     /* Touch Controls */
     .ht-touch-layer { position: fixed; inset: 0; pointer-events: none; }
-    .ht-tgroup { position: fixed; bottom: 22px; display: flex; gap: 10px; align-items: flex-end; pointer-events: auto; }
-    .ht-tleft { left: 18px; bottom: 58px; }
+    .ht-tgroup { position: fixed; bottom: 28px; display: flex; gap: 10px; align-items: flex-end; pointer-events: auto; }
+    .ht-tleft { left: 18px; bottom: 68px; }
     .ht-tright { right: 18px; }
     .ht-tbtn {
       width: 72px; height: 72px; border-radius: 20px; border: 3px solid #0f172a;
@@ -1313,9 +1631,9 @@ function injectStyles() {
       padding: 22px; max-width: 490px; width: 100%; text-align: center;
       box-shadow: 0 12px 0 rgba(15,23,42,0.45); max-height: 90vh; overflow-y: auto;
     }
-    .ht-card-wide { max-width: 680px; }
+    .ht-card-wide { max-width: 700px; }
     .ht-hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-    .ht-card h2 { font-size: 21px; font-weight: 900; color: #0f172a; }
+    .ht-card h2 { font-size: 20px; font-weight: 900; color: #0f172a; }
     .ht-x {
       width: 36px; height: 36px; border-radius: 50%; border: 2.5px solid #0f172a;
       background: #f1f5f9; font-weight: 900; cursor: pointer;
@@ -1328,13 +1646,12 @@ function injectStyles() {
       font-weight: 900; font-size: 15px; cursor: pointer; box-shadow: 0 4px 0 #0f172a;
       flex: 1; min-width: 150px;
     }
-    /* Poki Hierarchy Rule: Primary non-rewarded button larger/equal to 🎬 rewarded ad button */
     .ht-btn-go { background: #4ade80; color: #052e16; flex: 1.3; font-size: 16px; }
     .ht-btn-ad { background: #c084fc; color: #ffffff; flex: 1; }
     .ht-btn-off { background: #e2e8f0; color: #64748b; box-shadow: none; }
     .ht-btn-ghost { background: #f1f5f9; color: #0f172a; padding: 9px 13px; font-size: 13px; min-width: auto; }
 
-    .ht-city-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 9px; }
+    .ht-city-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 9px; }
     .ht-city-card {
       border: 2.5px solid #0f172a; border-radius: 16px; padding: 11px 13px;
       background: #f8fafc; display: flex; flex-direction: column; align-items: flex-start;
@@ -1342,7 +1659,8 @@ function injectStyles() {
     }
     .ht-city-card.active { background: #fef08a; }
     .ht-city-card.custom { width: 100%; margin-bottom: 10px; background: #e0f2fe; border-color: #0284c7; }
-    .ht-city-card span { font-size: 12px; color: #475569; font-weight: 700; }
+    .ht-city-card span { font-size: 11.5px; color: #475569; font-weight: 700; }
+    .ht-privacy-note { font-size: 11px; color: #64748b; margin-top: 12px; }
 
     .ht-tabs-row { display: flex; justify-content: space-between; margin-bottom: 12px; gap: 8px; flex-wrap: wrap; }
     .ht-tabs { display: flex; gap: 6px; }

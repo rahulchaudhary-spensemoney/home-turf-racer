@@ -1,24 +1,31 @@
-// Open Street-Map Generator, 8 World City Presets & 10 Unlockable Vehicles
-// Map Space: 2800 x 2000 (100% offline/CSP-compliant GPS vector map engine!)
+// OpenStreetMap World Map Builder, Real-World Coordinate Presets & Vehicles Catalog
+// Map Space: 3200 x 3200 (~900m x 900m real-world OpenStreetMap neighborhood!)
 
-export const MAP_W = 2800;
-export const MAP_H = 2000;
+import {
+  WORLD_SPAN,
+  REAL_WORLD_PLACES,
+  createProjection,
+  buildAutoCircuitFromOsmGraph
+} from './osm.js';
+
+export const MAP_W = WORLD_SPAN;
+export const MAP_H = WORLD_SPAN;
 
 export const CARS = [
-  { id: 'tuner',   name: 'Street GT',      color: '#38bdf8', stripe: '#ffffff', speed: 510, accel: 620, grip: 0.9,  offroad: 0.72, cost: 0 },
-  { id: 'hatch',   name: 'Turbo Hatch',    color: '#f43f5e', stripe: '#fde047', speed: 495, accel: 670, grip: 0.93, offroad: 0.76, cost: 0 },
-  { id: 'taxi',    name: 'Drift Cab',      color: '#facc15', stripe: '#0f172a', speed: 525, accel: 650, grip: 0.86, offroad: 0.75, cost: 80 },
-  { id: 'rally',   name: 'Rally 4x4',      color: '#22c55e', stripe: '#ffffff', speed: 520, accel: 660, grip: 0.92, offroad: 0.94, cost: 130 },
-  { id: 'monster', name: 'Monster Truck',  color: '#fb923c', stripe: '#7c2d12', speed: 505, accel: 640, grip: 0.89, offroad: 1.0,  cost: 190 },
-  { id: 'police',  name: 'Metro Cruiser',  color: '#1e293b', stripe: '#38bdf8', speed: 545, accel: 690, grip: 0.92, offroad: 0.78, cost: 250, siren: true },
-  { id: 'formula', name: 'Apex F1',        color: '#ef4444', stripe: '#fef08a', speed: 575, accel: 740, grip: 0.96, offroad: 0.68, cost: 340 },
-  { id: 'cyber',   name: 'Neon Blade',     color: '#a855f7', stripe: '#22d3ee', speed: 570, accel: 750, grip: 0.94, offroad: 0.82, adUnlock: true },
-  { id: 'goldgt',  name: 'Royal Hypercar', color: '#fbbf24', stripe: '#ffffff', speed: 585, accel: 760, grip: 0.95, offroad: 0.84, adUnlock: true },
-  { id: 'rocket',  name: 'Jet Buggy',      color: '#2dd4bf', stripe: '#f43f5e', speed: 590, accel: 790, grip: 0.91, offroad: 0.92, adUnlock: true }
+  { id: 'tuner',   name: 'Street GT',      color: '#38bdf8', stripe: '#ffffff', speed: 470, accel: 600, grip: 0.91, offroad: 0.74, cost: 0 },
+  { id: 'hatch',   name: 'Turbo Hatch',    color: '#f43f5e', stripe: '#fde047', speed: 460, accel: 650, grip: 0.93, offroad: 0.78, cost: 0 },
+  { id: 'taxi',    name: 'Drift Cab',      color: '#facc15', stripe: '#0f172a', speed: 485, accel: 630, grip: 0.87, offroad: 0.76, cost: 80 },
+  { id: 'rally',   name: 'Rally 4x4',      color: '#22c55e', stripe: '#ffffff', speed: 480, accel: 640, grip: 0.92, offroad: 0.95, cost: 130 },
+  { id: 'monster', name: 'Monster Truck',  color: '#fb923c', stripe: '#7c2d12', speed: 470, accel: 620, grip: 0.89, offroad: 1.0,  cost: 190 },
+  { id: 'police',  name: 'Metro Cruiser',  color: '#1e293b', stripe: '#38bdf8', speed: 505, accel: 675, grip: 0.93, offroad: 0.80, cost: 250, siren: true },
+  { id: 'formula', name: 'Apex F1',        color: '#ef4444', stripe: '#fef08a', speed: 535, accel: 720, grip: 0.96, offroad: 0.70, cost: 340 },
+  { id: 'cyber',   name: 'Neon Blade',     color: '#a855f7', stripe: '#22d3ee', speed: 530, accel: 730, grip: 0.94, offroad: 0.84, adUnlock: true },
+  { id: 'goldgt',  name: 'Royal Hypercar', color: '#fbbf24', stripe: '#ffffff', speed: 545, accel: 745, grip: 0.95, offroad: 0.86, adUnlock: true },
+  { id: 'rocket',  name: 'Jet Buggy',      color: '#2dd4bf', stripe: '#f43f5e', speed: 555, accel: 770, grip: 0.92, offroad: 0.94, adUnlock: true }
 ];
 
 export const OBSTACLE_TOOLS = [
-  { id: 'home',       icon: '🏠', name: 'Set Home Start' },
+  { id: 'home',       icon: '🏠', name: 'Set Home' },
   { id: 'checkpoint', icon: '🚩', name: 'Checkpoint' },
   { id: 'finish',     icon: '🏁', name: 'Finish Line' },
   { id: 'road',       icon: '🛣️', name: 'Draw Road' },
@@ -32,189 +39,140 @@ export const OBSTACLE_TOOLS = [
   { id: 'erase',      icon: '🗑️', name: 'Eraser' }
 ];
 
-export const CITY_PRESETS = [
-  { id: 'hometown', name: 'Hometown Suburbs',   query: 'Hometown Suburbs',   theme: 'day',    laps: 2 },
-  { id: 'mumbai',   name: 'Mumbai Marine Drive', query: 'Mumbai Marine Drive', theme: 'sunset', laps: 2 },
-  { id: 'tokyo',    name: 'Tokyo Shibuya Drift', query: 'Tokyo Shibuya',      theme: 'night',  laps: 2 },
-  { id: 'nyc',      name: 'NYC Manhattan Grid',  query: 'New York Midtown',   theme: 'day',    laps: 2 },
-  { id: 'paris',    name: 'Paris Champs Circle', query: 'Paris Etoile',       theme: 'day',    laps: 2 },
-  { id: 'monaco',   name: 'Monaco Harbor GP',    query: 'Monaco Harbor',      theme: 'coastal',laps: 2 },
-  { id: 'sf',       name: 'San Francisco Hills', query: 'San Francisco',      theme: 'sunset', laps: 2 },
-  { id: 'dubai',    name: 'Dubai Palm Circuit',  query: 'Dubai Oasis',        theme: 'desert', laps: 2 }
-];
+export const CITY_PRESETS = REAL_WORLD_PLACES.map((pl) => ({
+  id: pl.id,
+  name: pl.name,
+  lat: pl.lat,
+  lon: pl.lon,
+  laps: 2
+}));
 
-export const THEMES = {
-  day:     { land: '#e8efd8', block: '#f5f5f0', park: '#bbf7d0', water: '#7dd3fc', road: '#334155', curb: '#cbd5e1', line: '#fef08a', roofA: '#fca5a5', roofB: '#93c5fd', wall: '#cbd5e1' },
-  sunset:  { land: '#fde68a', block: '#fef3c7', park: '#86efac', water: '#38bdf8', road: '#334155', curb: '#f8fafc', line: '#fde047', roofA: '#fb923c', roofB: '#f472b6', wall: '#d6d3d1' },
-  night:   { land: '#1e293b', block: '#0f172a', park: '#14532d', water: '#0369a1', road: '#334155', curb: '#64748b', line: '#22d3ee', roofA: '#818cf8', roofB: '#f472b6', wall: '#1e1b4b' },
-  coastal: { land: '#ecfccb', block: '#f8fafc', park: '#86efac', water: '#0ea5e9', road: '#334155', curb: '#e2e8f0', line: '#ffffff', roofA: '#fb7185', roofB: '#fdba74', wall: '#e2e8f0' },
-  desert:  { land: '#fef08a', block: '#fef9c3', park: '#a7f3d0', water: '#38bdf8', road: '#3f3f46', curb: '#f5f5f4', line: '#facc15', roofA: '#fcd34d', roofB: '#fda4af', wall: '#e7e5e4' }
+export const DEFAULT_THEME = {
+  land: '#eae7df',
+  block: '#f2efe9',
+  park: '#c8facc',
+  water: '#93c5fd',
+  road: '#334155',
+  curb: '#ffffff',
+  line: '#fde047',
+  roofA: 'rgba(248, 113, 113, 0.52)',
+  roofB: 'rgba(96, 165, 250, 0.48)',
+  wall: 'rgba(100, 116, 139, 0.5)'
 };
 
-function hashSeed(str) {
-  let h = 2166136261 >>> 0;
-  const s = String(str || 'Home').toLowerCase().trim();
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+// Build a live Real-World OpenStreetMap Track from Overpass geometry + real Slippy Tile Projection!
+export function buildRealOsmMap(placeInfo, osmGeometry = null, customOverrides = null) {
+  const centerLat = Number(customOverrides?.centerLat ?? placeInfo.lat ?? 12.9784);
+  const centerLon = Number(customOverrides?.centerLon ?? placeInfo.lon ?? 77.6408);
+  const cityName = customOverrides?.cityName || placeInfo.name || 'OpenStreetMap Area';
+  const proj = createProjection(centerLat, centerLon);
+
+  if (osmGeometry && osmGeometry.roads && osmGeometry.roads.length >= 3) {
+    const autoCircuit = buildAutoCircuitFromOsmGraph(
+      osmGeometry,
+      customOverrides?.home?.x ?? MAP_W * 0.5,
+      customOverrides?.home?.y ?? MAP_H * 0.5
+    );
+
+    return {
+      isRealOsm: true,
+      hasOverpassVectors: true,
+      cityName,
+      centerLat,
+      centerLon,
+      proj,
+      osmGraph: { nodes: osmGeometry.nodes, adj: osmGeometry.adj },
+      theme: DEFAULT_THEME,
+      laps: customOverrides?.laps || 2,
+      roads: osmGeometry.roads,
+      customRoads: customOverrides?.customRoads ? [...customOverrides.customRoads] : [],
+      waters: [],
+      parks: [],
+      buildings: osmGeometry.buildings.map((b, i) => ({
+        ...b,
+        roof: i % 2 === 0 ? DEFAULT_THEME.roofA : DEFAULT_THEME.roofB
+      })),
+      home: customOverrides?.home ? { ...customOverrides.home } : autoCircuit.home,
+      finish: customOverrides?.finish ? { ...customOverrides.finish } : autoCircuit.finish,
+      checkpoints:
+        customOverrides?.checkpoints && customOverrides.checkpoints.length > 0
+          ? customOverrides.checkpoints.map((c) => ({ ...c }))
+          : autoCircuit.checkpoints,
+      obstacles:
+        customOverrides?.obstacles && customOverrides.obstacles.length > 0
+          ? customOverrides.obstacles.map((o) => ({ ...o, taken: false }))
+          : autoCircuit.obstacles
+    };
   }
-  return h >>> 0;
+
+  // Instant starter / offline fallback on the exact same real-world (centerLat, centerLon) projection!
+  // Real OpenStreetMap tiles STILL render underneath while Overpass vector roads load or if offline!
+  const fallback = generateFallbackGridOnProjection(cityName, centerLat, centerLon, proj, customOverrides);
+  return fallback;
 }
 
-function makeRng(seedStr) {
-  let s = hashSeed(seedStr) || 123456789;
-  return () => {
-    s ^= s << 13;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    return ((s >>> 0) % 100000) / 100000;
-  };
+export function generateCityMap(queryOrPresetId = 'bengaluru', customOverrides = null) {
+  const preset =
+    CITY_PRESETS.find((p) => p.id === queryOrPresetId) ||
+    CITY_PRESETS[0];
+  const lat = customOverrides?.centerLat ?? preset.lat;
+  const lon = customOverrides?.centerLon ?? preset.lon;
+  const name = customOverrides?.cityName || (
+    CITY_PRESETS.some((p) => p.id === queryOrPresetId) ? preset.name : String(queryOrPresetId)
+  );
+  return buildRealOsmMap({ name, lat, lon }, null, customOverrides);
 }
 
-export function generateCityMap(queryOrPreset = 'Hometown Suburbs', customOverrides = null) {
-  const preset = CITY_PRESETS.find((p) => p.id === queryOrPreset || p.query.toLowerCase() === String(queryOrPreset).toLowerCase());
-  const cityName = customOverrides?.cityName || (preset ? preset.name : String(queryOrPreset || 'My Home Neighborhood').trim());
-  const rng = makeRng(cityName);
-
-  const themeKeys = ['day', 'coastal', 'sunset', 'night', 'desert'];
-  const themeName = preset ? preset.theme : themeKeys[Math.floor(rng() * themeKeys.length)];
-  const theme = THEMES[themeName] || THEMES.day;
-
-  // 1. Build realistic Urban Street Grid + Diagonal Boulevards + Outer Ring Road
-  const cols = [380, 960, 1520, 2080, 2440].map((x, i) =>
-    i === 0 || i === 4 ? x : Math.round(x + (rng() - 0.5) * 140)
-  );
-  const rows = [340, 780, 1240, 1660].map((y, i) =>
-    i === 0 || i === 3 ? y : Math.round(y + (rng() - 0.5) * 110)
-  );
-
-  const streetSuffixes = ['MAIN ST', 'PARK AVE', 'HARBOR DR', 'OAK BLVD', 'METRO WAY', 'CROWN RD', 'SUNSET LN'];
-  const cleanTitle = cityName.toUpperCase().slice(0, 14);
+function generateFallbackGridOnProjection(cityName, centerLat, centerLon, proj, customOverrides) {
+  const cols = [680, 1280, 1920, 2520];
+  const rows = [680, 1280, 1920, 2520];
   const roads = [];
 
-  // Horizontal avenues
-  rows.forEach((y, idx) => {
-    roads.push({
-      x1: cols[0],
-      y1: y,
-      x2: cols[cols.length - 1],
-      y2: y,
-      width: idx === 1 ? 124 : 108,
-      name: idx === 1 ? `${cleanTitle} BLVD` : streetSuffixes[idx % streetSuffixes.length]
-    });
+  rows.forEach((y, i) => {
+    roads.push({ x1: cols[0], y1: y, x2: cols[3], y2: y, width: 84, name: i === 1 ? 'MAIN AVE' : '' });
   });
-
-  // Vertical streets
-  cols.forEach((x, idx) => {
-    roads.push({
-      x1: x,
-      y1: rows[0],
-      x2: x,
-      y2: rows[rows.length - 1],
-      width: idx === 2 ? 120 : 106,
-      name: streetSuffixes[(idx + 3) % streetSuffixes.length]
-    });
+  cols.forEach((x, i) => {
+    roads.push({ x1: x, y1: rows[0], x2: x, y2: rows[3], width: 84, name: i === 1 ? 'CENTRAL RD' : '' });
   });
+  roads.push({ x1: cols[0], y1: rows[1], x2: cols[1], y2: rows[0], width: 78, name: '' });
+  roads.push({ x1: cols[2], y1: rows[3], x2: cols[3], y2: rows[2], width: 78, name: '' });
 
-  // Scenic Diagonal Shortcut Boulevard!
-  const diagIdx = rng() > 0.5 ? 0 : 1;
-  if (diagIdx === 0) {
-    roads.push({ x1: cols[0], y1: rows[1], x2: cols[2], y2: rows[0], width: 108, name: 'EXPRESSWAY' });
-    roads.push({ x1: cols[2], y1: rows[3], x2: cols[4], y2: rows[2], width: 108, name: 'COASTAL CUT' });
-  } else {
-    roads.push({ x1: cols[1], y1: rows[0], x2: cols[3], y2: rows[2], width: 108, name: 'SKYLINE DR' });
-  }
-
-  // Append any player-drawn custom roads!
-  const customRoads = customOverrides?.customRoads ? [...customOverrides.customRoads] : [];
-
-  // 2. Water River / Harbor Coastline & Parks
-  const waters = [];
-  if (themeName === 'coastal' || preset?.id === 'mumbai' || preset?.id === 'monaco') {
-    waters.push({ x: 0, y: 1760, w: MAP_W, h: 260 });
-  } else {
-    waters.push({ x: cols[2] + 95, y: 0, w: 150, h: MAP_H, isRiver: true });
-  }
-
-  const parks = [
-    { x: cols[0] + 85, y: rows[0] + 85, w: cols[1] - cols[0] - 170, h: rows[1] - rows[0] - 170 },
-    { x: cols[2] + 85, y: rows[1] + 85, w: cols[3] - cols[2] - 170, h: rows[2] - rows[1] - 170 }
-  ];
-
-  // 3. 3D Buildings & Neighborhood Houses tucked cleanly inside non-park blocks
-  const buildings = [];
-  for (let ci = 0; ci < cols.length - 1; ci++) {
-    for (let ri = 0; ri < rows.length - 1; ri++) {
-      // Skip park blocks
-      if ((ci === 0 && ri === 0) || (ci === 2 && ri === 1)) continue;
-      const bx0 = cols[ci] + 92;
-      const by0 = rows[ri] + 92;
-      const bw = cols[ci + 1] - cols[ci] - 184;
-      const bh = rows[ri + 1] - rows[ri] - 184;
-      if (bw < 90 || bh < 80) continue;
-
-      const subCols = bw > 260 ? 2 : 1;
-      for (let sc = 0; sc < subCols; sc++) {
-        const w = (bw - (subCols - 1) * 24) / subCols;
-        const x = bx0 + sc * (w + 24);
-        const y = by0;
-        // Skip if diagonal road passes close to building center
-        const cx = x + w * 0.5;
-        const cy = y + bh * 0.5;
-        if (isPointOnAnyRoad(cx, cy, roads, 95)) continue;
-
-        buildings.push({
-          x,
-          y,
-          w,
-          h: bh,
-          height3d: 16 + Math.floor(rng() * 20),
-          roof: rng() > 0.5 ? theme.roofA : theme.roofB
-        });
-      }
-    }
-  }
-
-  // 4. Default Home Pin, Checkpoints, Finish Line & Fun Starter Obstacles!
-  const defaultHome = { x: cols[0], y: rows[2], angle: 0 };
-  const defaultCheckpoints = [
+  const defaultHome = { x: cols[1], y: rows[2], angle: 0 };
+  const defaultCps = [
     { x: cols[2], y: rows[2] },
-    { x: cols[4], y: rows[1] },
-    { x: cols[2], y: rows[0] },
-    { x: cols[0], y: rows[1] }
+    { x: cols[2], y: rows[1] },
+    { x: cols[1], y: rows[1] }
   ];
-  const defaultFinish = { x: cols[0], y: rows[2] - 135 };
-
-  const defaultObstacles = [
-    { kind: 'boost',  x: (cols[0] + cols[1]) * 0.5, y: rows[2], angle: 0 },
-    { kind: 'ramp',   x: (cols[1] + cols[2]) * 0.5, y: rows[2], angle: 0 },
-    { kind: 'oil',    x: cols[2] + 15, y: (rows[1] + rows[2]) * 0.5, angle: 0 },
-    { kind: 'boost',  x: (cols[2] + cols[3]) * 0.5, y: rows[1], angle: 0 },
-    { kind: 'bumper', x: cols[4], y: (rows[0] + rows[1]) * 0.5, angle: 0 },
-    { kind: 'ramp',   x: (cols[3] + cols[2]) * 0.5, y: rows[0], angle: Math.PI },
-    { kind: 'coin',   x: (cols[1] + cols[2]) * 0.5, y: rows[0], angle: 0 },
-    { kind: 'coin',   x: (cols[1] + cols[2]) * 0.5 - 60, y: rows[0], angle: 0 },
-    { kind: 'mud',    x: cols[0], y: (rows[0] + rows[1]) * 0.5, angle: 0 }
+  const defaultFinish = { x: cols[1], y: rows[2] + 120 };
+  const defaultObs = [
+    { kind: 'boost', x: (cols[1] + cols[2]) * 0.5, y: rows[2], angle: 0, taken: false },
+    { kind: 'ramp',  x: cols[2], y: (rows[1] + rows[2]) * 0.5, angle: -Math.PI * 0.5, taken: false },
+    { kind: 'boost', x: (cols[1] + cols[2]) * 0.5, y: rows[1], angle: Math.PI, taken: false }
   ];
 
   return {
+    isRealOsm: true,
+    hasOverpassVectors: false,
     cityName,
-    themeName,
-    theme,
-    laps: customOverrides?.laps || (preset ? preset.laps : 2),
+    centerLat,
+    centerLon,
+    proj,
+    osmGraph: null,
+    theme: DEFAULT_THEME,
+    laps: customOverrides?.laps || 2,
     roads,
-    customRoads,
-    waters,
-    parks,
-    buildings,
+    customRoads: customOverrides?.customRoads ? [...customOverrides.customRoads] : [],
+    waters: [],
+    parks: [],
+    buildings: [],
     home: customOverrides?.home ? { ...customOverrides.home } : defaultHome,
     finish: customOverrides?.finish ? { ...customOverrides.finish } : defaultFinish,
     checkpoints: customOverrides?.checkpoints
       ? customOverrides.checkpoints.map((c) => ({ ...c }))
-      : defaultCheckpoints,
+      : defaultCps,
     obstacles: customOverrides?.obstacles
       ? customOverrides.obstacles.map((o) => ({ ...o, taken: false }))
-      : defaultObstacles.map((o) => ({ ...o, taken: false }))
+      : defaultObs
   };
 }
 
@@ -229,7 +187,7 @@ export function distToSegment(px, py, x1, y1, x2, y2) {
 
 export function isPointOnAnyRoad(px, py, roads, extraMargin = 0) {
   for (const r of roads) {
-    const halfW = (r.width || 108) * 0.5 + extraMargin;
+    const halfW = (r.width || 72) * 0.5 + extraMargin;
     if (distToSegment(px, py, r.x1, r.y1, r.x2, r.y2) <= halfW) {
       return true;
     }

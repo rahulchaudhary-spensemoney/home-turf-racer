@@ -1,19 +1,19 @@
-// Incognito-Safe Storage + Compact Custom Home Track URL Encoder/Decoder
+// Incognito-Safe Storage + Real OpenStreetMap (lat, lon) Track URL Serializer
 
-const STORAGE_KEY = 'home_turf_racer_save_v1';
+const STORAGE_KEY = 'home_turf_racer_osm_v2';
 
 const DEFAULT_SAVE = {
   coins: 60,
   unlockedCars: ['tuner', 'hatch'],
   p1Car: 'tuner',
   p2Car: 'hatch',
-  selectedPreset: 'hometown',
+  selectedPreset: 'bengaluru',
   muted: false,
   cityTrophies: {},
   bestTimes: {},
   p1Wins: 0,
   p2Wins: 0,
-  customTrack: null // Saved player-designed Home Street Map & Obstacles!
+  customTrack: null // Saved real-world OpenStreetMap coordinates + custom home & obstacles!
 };
 
 const memFallback = {};
@@ -60,25 +60,29 @@ export function writeSave(save) {
   } catch (_err) {}
 }
 
-// Compact URL-safe track serializer so friends can race on your exact Home Obstacle Map!
+// Compact URL-safe serializer preserving exact real-world OpenStreetMap (lat, lon) + track design!
 const OB_CODE = { boost: 'b', ramp: 'r', oil: 'o', bumper: 'p', mud: 'm', coin: 'c', cone: 'k' };
 const CODE_OB = { b: 'boost', r: 'ramp', o: 'oil', p: 'bumper', m: 'mud', c: 'coin', k: 'cone' };
 
 export function encodeCustomTrack(track) {
   try {
     const compact = {
-      n: String(track.cityName || 'My Home').slice(0, 24),
+      n: String(track.cityName || 'My OSM Track').slice(0, 28),
+      g: [
+        Number((track.centerLat ?? 12.9784).toFixed(5)),
+        Number((track.centerLon ?? 77.6408).toFixed(5))
+      ],
       h: [Math.round(track.home.x), Math.round(track.home.y), Number((track.home.angle || 0).toFixed(2))],
       f: [Math.round(track.finish.x), Math.round(track.finish.y)],
-      l: track.laps || 1,
-      c: (track.checkpoints || []).slice(0, 10).map((cp) => [Math.round(cp.x), Math.round(cp.y)]),
-      r: (track.customRoads || []).slice(0, 16).map((rd) => [
+      l: track.laps || 2,
+      c: (track.checkpoints || []).slice(0, 12).map((cp) => [Math.round(cp.x), Math.round(cp.y)]),
+      r: (track.customRoads || []).slice(0, 18).map((rd) => [
         Math.round(rd.x1),
         Math.round(rd.y1),
         Math.round(rd.x2),
         Math.round(rd.y2)
       ]),
-      o: (track.obstacles || []).slice(0, 45).map((ob) => [
+      o: (track.obstacles || []).slice(0, 50).map((ob) => [
         OB_CODE[ob.kind] || 'b',
         Math.round(ob.x),
         Math.round(ob.y),
@@ -105,12 +109,14 @@ export function decodeCustomTrack(encoded) {
       : Buffer.from(b64, 'base64').toString('utf8');
     const c = JSON.parse(decodeURIComponent(uri));
     return {
-      cityName: c.n || 'My Home',
+      cityName: c.n || 'Shared OSM Track',
+      centerLat: Array.isArray(c.g) ? Number(c.g[0]) : 12.9784,
+      centerLon: Array.isArray(c.g) ? Number(c.g[1]) : 77.6408,
       home: { x: c.h[0], y: c.h[1], angle: c.h[2] || 0 },
       finish: { x: c.f[0], y: c.f[1] },
-      laps: c.l || 1,
+      laps: c.l || 2,
       checkpoints: (c.c || []).map(([x, y]) => ({ x, y })),
-      customRoads: (c.r || []).map(([x1, y1, x2, y2]) => ({ x1, y1, x2, y2, width: 108 })),
+      customRoads: (c.r || []).map(([x1, y1, x2, y2]) => ({ x1, y1, x2, y2, width: 76 })),
       obstacles: (c.o || []).map(([code, x, y, angle]) => ({
         kind: CODE_OB[code] || 'boost',
         x,

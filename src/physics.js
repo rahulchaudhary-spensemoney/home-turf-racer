@@ -1,4 +1,4 @@
-// Arcade Drift Physics, 2.5D Stunt Jumps, Obstacle Collisions & Smart AI Street Racers
+// Real OpenStreetMap Drift Physics, Polygon Building Collisions, 2.5D Jumps & OSM Street-Graph AI
 
 import { MAP_W, MAP_H, getCarSpec, isPointOnAnyRoad } from './maps.js';
 
@@ -16,8 +16,8 @@ export function createRacer({ id, name, carId, x, y, angle = 0, isBot = false, b
     vx: 0,
     vy: 0,
     angle,
-    r: 20,
-    nitro: 65,            // 0..100
+    r: 17,
+    nitro: 65,
     nitroActive: false,
     boostPadTimer: 0,
     spinTimer: 0,
@@ -25,13 +25,15 @@ export function createRacer({ id, name, carId, x, y, angle = 0, isBot = false, b
     rampCooldown: 0,
     drifting: false,
     lap: 1,
-    nextCp: 0,            // 0..checkpoints.length (checkpoints.length == finish arch!)
+    nextCp: 0,
     finished: false,
     finishTime: 0,
     rank: id,
     emote: null,
     emoteTimer: 0,
-    aiWander: (Math.random() - 0.5) * 0.24
+    aiWander: (Math.random() - 0.5) * 0.2,
+    aiWaypoints: [],
+    aiTargetKey: ''
   };
 }
 
@@ -51,7 +53,6 @@ export function stepRaceSimulation(state, inputs, dt, callbacks) {
   state.time += dt;
   if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 3.5);
 
-  // Race 3-2-1-GO Countdown!
   if (state.mode === 'race' && state.countdown > 0) {
     const prevCeil = Math.ceil(state.countdown);
     state.countdown = Math.max(0, state.countdown - dt);
@@ -69,7 +70,6 @@ export function stepRaceSimulation(state, inputs, dt, callbacks) {
 
   const allRoads = [...state.map.roads, ...(state.map.customRoads || [])];
 
-  // Update each racer
   for (const car of state.racers) {
     if (car.emoteTimer > 0) {
       car.emoteTimer -= dt;
@@ -88,12 +88,11 @@ export function stepRaceSimulation(state, inputs, dt, callbacks) {
     updateSingleCar(car, ctrl, allRoads, state, dt, callbacks);
   }
 
-  // Car-vs-Car Bumping
+  // Car-vs-Car Collisions
   for (let i = 0; i < state.racers.length; i++) {
     for (let j = i + 1; j < state.racers.length; j++) {
       const a = state.racers[i];
       const b = state.racers[j];
-      // Airborne cars fly right over grounded cars!
       if (Math.abs(a.z - b.z) > 18) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
@@ -112,12 +111,12 @@ export function stepRaceSimulation(state, inputs, dt, callbacks) {
         const relVy = a.vy - b.vy;
         const closing = relVx * nx + relVy * ny;
         if (closing > 0) {
-          const imp = Math.max(90, closing * 0.85);
+          const imp = Math.max(85, closing * 0.85);
           a.vx -= nx * imp;
           a.vy -= ny * imp;
           b.vx += nx * imp;
           b.vy += ny * imp;
-          if (imp > 160) {
+          if (imp > 150) {
             spawnSparks(state.particles, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, '#fde047', 7);
           }
         }
@@ -125,7 +124,6 @@ export function stepRaceSimulation(state, inputs, dt, callbacks) {
     }
   }
 
-  // Flying knocked traffic cones animation
   for (const ob of state.map.obstacles) {
     if (ob.vx || ob.vy) {
       ob.x += (ob.vx || 0) * dt;
@@ -139,27 +137,24 @@ export function stepRaceSimulation(state, inputs, dt, callbacks) {
     }
   }
 
-  // Update Live Race Rankings (1st..4th)
   updateRankings(state);
   updateParticlesAndSkids(state, dt);
 }
 
 function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
   const spec = getCarSpec(car.carId);
-  const onRoad = isPointOnAnyRoad(car.x, car.y, allRoads, 10);
+  const onRoad = isPointOnAnyRoad(car.x, car.y, allRoads, 12);
 
-  // Check Mud Pit slowdown (if grounded)
   let inMud = false;
   if (car.z <= 2) {
     for (const ob of state.map.obstacles) {
-      if (ob.kind === 'mud' && Math.hypot(car.x - ob.x, car.y - ob.y) < 46) {
+      if (ob.kind === 'mud' && Math.hypot(car.x - ob.x, car.y - ob.y) < 44) {
         inMud = true;
         break;
       }
     }
   }
 
-  // Nitro consumption & boost multipliers
   let usingNitro = false;
   if (ctrl.nitro && car.nitro > 4 && car.spinTimer <= 0) {
     usingNitro = true;
@@ -170,22 +165,20 @@ function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
     }
   } else {
     car.nitroActive = false;
-    car.nitro = Math.min(100, car.nitro + dt * 7);
+    car.nitro = Math.min(100, car.nitro + dt * 7.5);
   }
 
-  const terrainMult = car.z > 2 ? 1.05 : inMud ? (spec.offroad >= 0.98 ? 0.92 : 0.54) : onRoad ? 1.0 : spec.offroad;
-  const boostMult = (car.boostPadTimer > 0 ? 1.48 : 1.0) * (usingNitro ? 1.32 : 1.0);
+  const terrainMult = car.z > 2 ? 1.06 : inMud ? (spec.offroad >= 0.98 ? 0.92 : 0.54) : onRoad ? 1.0 : spec.offroad;
+  const boostMult = (car.boostPadTimer > 0 ? 1.46 : 1.0) * (usingNitro ? 1.32 : 1.0);
   const maxSpd = spec.speed * terrainMult * boostMult;
 
-  // Steering & Oil Spinout
   if (car.spinTimer > 0) {
     car.angle += 11.5 * dt;
   } else {
     const speed = Math.hypot(car.vx, car.vy);
-    const steerAuthority = speed > 35 ? Math.min(1, speed / 150) : Math.abs(ctrl.throttle) > 0.1 ? 0.65 : 0;
+    const steerAuthority = speed > 30 ? Math.min(1, speed / 135) : Math.abs(ctrl.throttle) > 0.1 ? 0.68 : 0;
     const reverseFlip = ctrl.throttle < -0.1 && speed < 140 ? -1 : 1;
-    const turnRate = 3.25;
-    car.angle += ctrl.steer * turnRate * steerAuthority * reverseFlip * dt;
+    car.angle += ctrl.steer * 3.35 * steerAuthority * reverseFlip * dt;
   }
 
   const fwdX = Math.cos(car.angle);
@@ -193,25 +186,21 @@ function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
   const rightX = -fwdY;
   const rightY = fwdX;
 
-  // Engine Thrust
   if (car.spinTimer <= 0 && Math.abs(ctrl.throttle) > 0.05) {
     const thrust = ctrl.throttle > 0 ? spec.accel * boostMult : spec.accel * 0.55;
     car.vx += fwdX * ctrl.throttle * thrust * dt;
     car.vy += fwdY * ctrl.throttle * thrust * dt;
   } else if (car.boostPadTimer > 0) {
-    car.vx += fwdX * spec.accel * 1.3 * dt;
-    car.vy += fwdY * spec.accel * 1.3 * dt;
+    car.vx += fwdX * spec.accel * 1.25 * dt;
+    car.vy += fwdY * spec.accel * 1.25 * dt;
   }
 
-  // Decompose into Forward & Lateral velocity for Juicy Arcade Drift!
   let fwdSpeed = car.vx * fwdX + car.vy * fwdY;
   let latSpeed = car.vx * rightX + car.vy * rightY;
 
-  // Lateral tire grip (airborne preserves momentum)
   const gripFactor = car.z > 2 ? 0.985 : onRoad ? spec.grip : spec.grip * 0.88;
   latSpeed *= Math.pow(1 - gripFactor, dt * 8.5);
 
-  // Cap forward speed & apply rolling drag
   if (fwdSpeed > maxSpd) {
     fwdSpeed = lerp(fwdSpeed, maxSpd, Math.min(1, dt * 6));
   } else if (fwdSpeed < -maxSpd * 0.45) {
@@ -221,54 +210,34 @@ function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
     fwdSpeed *= Math.pow(0.28, dt);
   }
   if (!onRoad && car.z <= 2 && spec.offroad < 0.95) {
-    fwdSpeed *= Math.pow(0.72, dt);
+    fwdSpeed *= Math.pow(0.76, dt);
   }
 
   car.vx = fwdX * fwdSpeed + rightX * latSpeed;
   car.vy = fwdY * fwdSpeed + rightY * latSpeed;
 
-  // Drift detection -> Paint tire skid marks & charge free Drift Nitro!
-  car.drifting = car.z <= 2 && Math.abs(latSpeed) > 85 && Math.abs(fwdSpeed) > 180;
+  car.drifting = car.z <= 2 && Math.abs(latSpeed) > 80 && Math.abs(fwdSpeed) > 165;
   if (car.drifting) {
     car.nitro = Math.min(100, car.nitro + dt * 18);
     if (state.skids.length > 260) state.skids.shift();
-    state.skids.push({
-      x: car.x - fwdX * 14,
-      y: car.y - fwdY * 14,
-      angle: car.angle,
-      life: 3.5
-    });
-    if (Math.random() < 0.45) {
-      state.particles.push({
-        x: car.x - fwdX * 18 + (Math.random() - 0.5) * 10,
-        y: car.y - fwdY * 18 + (Math.random() - 0.5) * 10,
-        vx: -car.vx * 0.1,
-        vy: -car.vy * 0.1,
-        r: 4 + Math.random() * 4,
-        color: onRoad ? 'rgba(226,232,240,0.7)' : 'rgba(134,239,172,0.7)',
-        life: 0.28,
-        maxLife: 0.28
-      });
-    }
+    state.skids.push({ x: car.x - fwdX * 12, y: car.y - fwdY * 12, angle: car.angle, life: 3.2 });
   }
 
-  // Nitro / Boost Pad exhaust flame particles
   if (usingNitro || car.boostPadTimer > 0) {
     state.particles.push({
-      x: car.x - fwdX * 22,
-      y: car.y - fwdY * 22,
-      vx: -fwdX * 120 + (Math.random() - 0.5) * 40,
-      vy: -fwdY * 120 + (Math.random() - 0.5) * 40,
-      r: 5 + Math.random() * 3,
+      x: car.x - fwdX * 20,
+      y: car.y - fwdY * 20,
+      vx: -fwdX * 110 + (Math.random() - 0.5) * 35,
+      vy: -fwdY * 110 + (Math.random() - 0.5) * 35,
+      r: 4.5 + Math.random() * 3,
       color: car.boostPadTimer > 0 ? '#38bdf8' : '#fb923c',
-      life: 0.2,
-      maxLife: 0.2
+      life: 0.19,
+      maxLife: 0.19
     });
   }
 
-  // Integrate X, Y & 2.5D Jump Z
-  car.x = clamp(car.x + car.vx * dt, 50, MAP_W - 50);
-  car.y = clamp(car.y + car.vy * dt, 50, MAP_H - 50);
+  car.x = clamp(car.x + car.vx * dt, 70, MAP_W - 70);
+  car.y = clamp(car.y + car.vy * dt, 70, MAP_H - 70);
 
   if (car.z > 0 || car.vz !== 0) {
     car.z += car.vz * dt;
@@ -282,75 +251,97 @@ function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
     }
   }
 
-  // Building Collisions (grounded cars bounce cleanly off building blocks; high-flying stunt jumps clear low roofs!)
-  if (car.z < 26) {
+  // Real OpenStreetMap Polygon Building Collisions!
+  // Never block a car that is actively on an OSM road segment; collide cleanly when off-road!
+  const nowOnRoad = isPointOnAnyRoad(car.x, car.y, allRoads, 4);
+  if (car.z < 24 && !nowOnRoad) {
     for (const b of state.map.buildings) {
-      const cx = clamp(car.x, b.x, b.x + b.w);
-      const cy = clamp(car.y, b.y, b.y + b.h);
-      const dx = car.x - cx;
-      const dy = car.y - cy;
-      const dSq = dx * dx + dy * dy;
-      if (dSq < car.r * car.r) {
-        const d = Math.sqrt(dSq) || 0.001;
-        const nx = dx / d;
-        const ny = dy / d;
-        car.x += nx * (car.r - d);
-        car.y += ny * (car.r - d);
-        const vn = car.vx * nx + car.vy * ny;
-        if (vn < 0) {
-          car.vx -= 1.45 * vn * nx;
-          car.vy -= 1.45 * vn * ny;
+      // Fast AABB broadphase
+      if (
+        car.x + car.r < b.x ||
+        car.x - car.r > b.x + b.w ||
+        car.y + car.r < b.y ||
+        car.y - car.r > b.y + b.h
+      ) {
+        continue;
+      }
+
+      if (b.poly && b.poly.length >= 3) {
+        // Precise polygon edge push-out
+        for (let i = 0; i < b.poly.length; i++) {
+          const pA = b.poly[i];
+          const pB = b.poly[(i + 1) % b.poly.length];
+          const cp = closestPtOnSeg(car.x, car.y, pA.x, pA.y, pB.x, pB.y);
+          const dx = car.x - cp.x;
+          const dy = car.y - cp.y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < car.r * car.r && dSq > 0.0001) {
+            const d = Math.sqrt(dSq);
+            const nx = dx / d;
+            const ny = dy / d;
+            car.x += nx * (car.r - d);
+            car.y += ny * (car.r - d);
+            const vn = car.vx * nx + car.vy * ny;
+            if (vn < 0) {
+              car.vx -= 1.4 * vn * nx;
+              car.vy -= 1.4 * vn * ny;
+            }
+          }
+        }
+      } else {
+        const cx = clamp(car.x, b.x, b.x + b.w);
+        const cy = clamp(car.y, b.y, b.y + b.h);
+        const dx = car.x - cx;
+        const dy = car.y - cy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < car.r * car.r && dSq > 0.0001) {
+          const d = Math.sqrt(dSq);
+          const nx = dx / d;
+          const ny = dy / d;
+          car.x += nx * (car.r - d);
+          car.y += ny * (car.r - d);
+          const vn = car.vx * nx + car.vy * ny;
+          if (vn < 0) {
+            car.vx -= 1.4 * vn * nx;
+            car.vy -= 1.4 * vn * ny;
+          }
         }
       }
     }
   }
 
-  // Water River hazard (if not on a road bridge & not jumping in mid-air!)
-  if (car.z <= 2 && !onRoad) {
-    for (const w of state.map.waters) {
-      if (car.x > w.x && car.x < w.x + w.w && car.y > w.y && car.y < w.y + w.h) {
-        // Splash back onto nearest dry bank!
-        car.vx *= -0.6;
-        car.vy *= -0.6;
-        car.x -= fwdX * 36;
-        car.y -= fwdY * 36;
-        spawnSparks(state.particles, car.x, car.y, '#38bdf8', 12);
-      }
-    }
-  }
-
-  // Obstacle Interactions (when grounded)
+  // Street Obstacles
   if (car.z <= 4) {
     for (const ob of state.map.obstacles) {
       if (ob.taken) continue;
       const d = Math.hypot(car.x - ob.x, car.y - ob.y);
 
-      if (ob.kind === 'boost' && d < 42) {
+      if (ob.kind === 'boost' && d < 40) {
         if (car.boostPadTimer <= 0.1 && !car.isBot) callbacks.onBoostPad(car);
         car.boostPadTimer = 1.1;
-      } else if (ob.kind === 'ramp' && d < 40 && car.rampCooldown <= 0) {
+      } else if (ob.kind === 'ramp' && d < 38 && car.rampCooldown <= 0) {
         car.rampCooldown = 0.65;
         car.vz = 420;
         car.z = 5;
-        car.vx += fwdX * 150;
-        car.vy += fwdY * 150;
+        car.vx += fwdX * 145;
+        car.vy += fwdY * 145;
         if (!car.isBot) callbacks.onRampJump(car);
         spawnSparks(state.particles, ob.x, ob.y, '#facc15', 12);
-      } else if (ob.kind === 'bumper' && d < car.r + 24 && car.bumpCooldown <= 0) {
+      } else if (ob.kind === 'bumper' && d < car.r + 22 && car.bumpCooldown <= 0) {
         car.bumpCooldown = 0.22;
         const nx = (car.x - ob.x) / (d || 1);
         const ny = (car.y - ob.y) / (d || 1);
-        car.vx = nx * 460;
-        car.vy = ny * 460;
+        car.vx = nx * 440;
+        car.vy = ny * 440;
         state.shake = Math.max(state.shake, car.isBot ? 0 : 0.4);
         spawnSparks(state.particles, ob.x, ob.y, '#f43f5e', 14);
         if (!car.isBot) callbacks.onBumper(car);
-      } else if (ob.kind === 'oil' && d < 36 && car.spinTimer <= 0 && car.boostPadTimer <= 0) {
+      } else if (ob.kind === 'oil' && d < 34 && car.spinTimer <= 0 && car.boostPadTimer <= 0) {
         car.spinTimer = 0.58;
         car.vx *= 0.72;
         car.vy *= 0.72;
         if (!car.isBot) callbacks.onOil(car);
-      } else if (ob.kind === 'cone' && d < car.r + 14) {
+      } else if (ob.kind === 'cone' && d < car.r + 13) {
         ob.vx = car.vx * 1.35 + (Math.random() - 0.5) * 140;
         ob.vy = car.vy * 1.35 + (Math.random() - 0.5) * 140;
       } else if (ob.kind === 'coin' && d < car.r + 20 && !car.isBot) {
@@ -362,17 +353,17 @@ function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
     }
   }
 
-  // Race Checkpoints & Finish Arch Detection!
+  // Checkpoints & Finish Arch
   if (state.mode === 'race' && !car.finished) {
     const target = getRacerTargetPoint(car, state.map);
-    const hitRadius = car.nextCp < state.map.checkpoints.length ? 88 : 96;
+    const hitRadius = car.nextCp < state.map.checkpoints.length ? 82 : 90;
     if (Math.hypot(car.x - target.x, car.y - target.y) < hitRadius) {
+      car.aiWaypoints = [];
       if (car.nextCp < state.map.checkpoints.length) {
         car.nextCp++;
         if (!car.isBot) callbacks.onCheckpoint(car);
         spawnSparks(state.particles, target.x, target.y, '#38bdf8', 14);
       } else {
-        // Crossed Finish Line!
         if (car.lap < state.map.laps) {
           car.lap++;
           car.nextCp = 0;
@@ -389,40 +380,137 @@ function updateSingleCar(car, ctrl, allRoads, state, dt, callbacks) {
   }
 }
 
+// Smart AI Racer that follows Real OpenStreetMap Street Intersections!
 function computeBotControl(bot, state) {
   if (bot.finished) return { throttle: 0.25, steer: 0.2, nitro: false };
-  const target = getRacerTargetPoint(bot, state.map);
-  const desiredAngle = Math.atan2(target.y - bot.y, target.x - bot.x) + bot.aiWander * Math.sin(state.time * 1.3 + bot.id);
+
+  const goal = getRacerTargetPoint(bot, state.map);
+  const key = `${bot.lap}:${bot.nextCp}:${Math.round(goal.x)},${Math.round(goal.y)}`;
+
+  if (bot.aiTargetKey !== key) {
+    bot.aiTargetKey = key;
+    bot.aiWaypoints = state.map.osmGraph
+      ? findOsmStreetPath(state.map.osmGraph, bot.x, bot.y, goal.x, goal.y)
+      : [];
+  }
+
+  // Advance along intermediate street waypoints
+  while (bot.aiWaypoints.length > 0) {
+    const wp = bot.aiWaypoints[0];
+    if (Math.hypot(wp.x - bot.x, wp.y - bot.y) < 75) {
+      bot.aiWaypoints.shift();
+    } else {
+      break;
+    }
+  }
+
+  const immediateTarget = bot.aiWaypoints.length > 0 ? bot.aiWaypoints[0] : goal;
+  const desiredAngle =
+    Math.atan2(immediateTarget.y - bot.y, immediateTarget.x - bot.x) +
+    bot.aiWander * Math.sin(state.time * 1.4 + bot.id);
 
   let diff = normalizeAngle(desiredAngle - bot.angle);
 
-  // Dodge nearby Tire Bumpers!
   for (const ob of state.map.obstacles) {
     if (ob.kind === 'bumper' || ob.kind === 'oil') {
       const d = Math.hypot(ob.x - bot.x, ob.y - bot.y);
-      if (d < 135) {
+      if (d < 120) {
         const away = normalizeAngle(Math.atan2(bot.y - ob.y, bot.x - ob.x) - bot.angle);
         diff += Math.sign(away || 1) * 0.65;
       }
     }
   }
 
-  const steer = clamp(diff * 2.2, -1, 1);
-  // Gentle skill & rubber-band balance so races stay exciting!
+  const steer = clamp(diff * 2.3, -1, 1);
   const p1 = state.racers[0];
   let rubber = 0.94 * (bot.botSkill || 1);
   if (p1 && !p1.isBot) {
-    if (bot.lap > p1.lap || (bot.lap === p1.lap && bot.nextCp > p1.nextCp)) {
-      rubber *= 0.9;
-    } else if (bot.lap < p1.lap) {
-      rubber *= 1.05;
+    if (bot.lap > p1.lap || (bot.lap === p1.lap && bot.nextCp > p1.nextCp)) rubber *= 0.89;
+    else if (bot.lap < p1.lap) rubber *= 1.06;
+  }
+
+  const throttle = Math.abs(diff) > 1.25 ? 0.5 : Math.min(1, rubber);
+  const nitro = Math.abs(diff) < 0.2 && bot.nitro > 65;
+
+  return { throttle, steer, nitro };
+}
+
+// Fast A* Street-Graph Router over Real OpenStreetMap Nodes!
+function findOsmStreetPath(osmGraph, fromX, fromY, toX, toY) {
+  const { nodes, adj } = osmGraph;
+  if (!nodes || !adj || adj.size === 0) return [];
+
+  const nearestNode = (x, y) => {
+    let bestId = null;
+    let bestD = Infinity;
+    for (const [nid, edges] of adj.entries()) {
+      if (edges.length === 0) continue;
+      const nd = nodes.get(nid);
+      if (!nd) continue;
+      const d = Math.hypot(nd.x - x, nd.y - y);
+      if (d < bestD) { bestD = d; bestId = nid; }
+    }
+    return bestId;
+  };
+
+  const startId = nearestNode(fromX, fromY);
+  const goalId = nearestNode(toX, toY);
+  if (!startId || !goalId || startId === goalId) return [];
+
+  const goalNode = nodes.get(goalId);
+  const open = [startId];
+  const cameFrom = new Map();
+  const gScore = new Map([[startId, 0]]);
+  const fScore = new Map([[startId, Math.hypot(goalNode.x - fromX, goalNode.y - fromY)]]);
+  const visited = new Set();
+
+  let steps = 0;
+  while (open.length > 0 && steps++ < 450) {
+    // Pick lowest fScore
+    let bestIdx = 0;
+    let bestF = fScore.get(open[0]) ?? Infinity;
+    for (let i = 1; i < open.length; i++) {
+      const f = fScore.get(open[i]) ?? Infinity;
+      if (f < bestF) { bestF = f; bestIdx = i; }
+    }
+    const current = open.splice(bestIdx, 1)[0];
+    if (current === goalId) {
+      const path = [];
+      let cur = current;
+      while (cur && cur !== startId) {
+        const nd = nodes.get(cur);
+        if (nd) path.unshift({ x: nd.x, y: nd.y });
+        cur = cameFrom.get(cur);
+      }
+      return path.slice(0, 18);
+    }
+
+    visited.add(current);
+    const neighbors = adj.get(current) || [];
+    for (const edge of neighbors) {
+      if (visited.has(edge.to)) continue;
+      const tentativeG = (gScore.get(current) ?? Infinity) + edge.dist;
+      if (tentativeG < (gScore.get(edge.to) ?? Infinity)) {
+        cameFrom.set(edge.to, current);
+        gScore.set(edge.to, tentativeG);
+        const nd = nodes.get(edge.to);
+        const h = nd ? Math.hypot(goalNode.x - nd.x, goalNode.y - nd.y) : 0;
+        fScore.set(edge.to, tentativeG + h);
+        if (!open.includes(edge.to)) open.push(edge.to);
+      }
     }
   }
 
-  const throttle = Math.abs(diff) > 1.35 ? 0.55 : Math.min(1, rubber);
-  const nitro = Math.abs(diff) < 0.22 && bot.nitro > 65;
+  return [];
+}
 
-  return { throttle, steer, nitro };
+function closestPtOnSeg(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return { x: x1, y: y1 };
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return { x: x1 + t * dx, y: y1 + t * dy };
 }
 
 function updateRankings(state) {
@@ -433,13 +521,9 @@ function updateRankings(state) {
     if (a.nextCp !== b.nextCp) return b.nextCp - a.nextCp;
     const ta = getRacerTargetPoint(a, state.map);
     const tb = getRacerTargetPoint(b, state.map);
-    const da = Math.hypot(a.x - ta.x, a.y - ta.y);
-    const db = Math.hypot(b.x - tb.x, b.y - tb.y);
-    return da - db;
+    return Math.hypot(a.x - ta.x, a.y - ta.y) - Math.hypot(b.x - tb.x, b.y - tb.y);
   });
-  sorted.forEach((r, idx) => {
-    r.rank = idx + 1;
-  });
+  sorted.forEach((r, idx) => { r.rank = idx + 1; });
 }
 
 function updateParticlesAndSkids(state, dt) {
