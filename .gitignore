@@ -1,0 +1,7 @@
+dist/
+node_modules/
+scripts/
+package.json
+capture.html
+POKI_SUBMISSION_KIT.md
+.DS_Store
